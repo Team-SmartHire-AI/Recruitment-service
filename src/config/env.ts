@@ -1,3 +1,4 @@
+import { ConfigMessage, invalidOrigin, invalidConfig } from '../messages/config.messages';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
@@ -15,10 +16,21 @@ const originItemSchema = z.string().refine(
       return false;
     }
   },
-  { message: 'Each CORS origin must be "*" or a valid http/https URL' },
+  { message: ConfigMessage.ORIGIN },
 );
 
 const envSchema = z.object({
+  VISIBLE_JOB_STATUS: z.string().trim().min(1).default('PUBLISHED'),
+  DASHBOARD_OUTBOX_URL: z
+    .string()
+    .regex(/^mongodb(\+srv)?:\/\//)
+    .optional(),
+  RABBITMQ_URL: z.url({ protocol: /^amqps?$/ }).optional(),
+  MONGODB_URI: z
+    .string()
+    .regex(/^mongodb(\+srv)?:\/\/[^/]+\/[^/?]+/)
+    .optional(),
+  DASHBOARD_PUBLIC_KEY: z.string().trim().min(1).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3002),
   SERVICE_NAME: z.string().trim().min(1).default('recruitment-service'),
@@ -33,17 +45,13 @@ function parseCorsOrigins(rawCorsOrigin: string): string[] {
     .filter((origin) => origin.length > 0);
 
   if (origins.length === 0) {
-    throw new Error(
-      'Invalid environment configuration:\n- CORS_ORIGIN: At least one origin is required',
-    );
+    throw new Error(ConfigMessage.MISSING);
   }
 
   for (const origin of origins) {
     const result = originItemSchema.safeParse(origin);
     if (!result.success) {
-      throw new Error(
-        `Invalid environment configuration:\n- CORS_ORIGIN: ${result.error.issues[0]?.message ?? 'Invalid origin'} (${origin})`,
-      );
+      throw new Error(invalidOrigin(origin, result.error.issues[0]?.message));
     }
   }
 
@@ -51,6 +59,11 @@ function parseCorsOrigins(rawCorsOrigin: string): string[] {
 }
 
 export interface EnvConfig {
+  visibleJobStatus: string;
+  outboxUri: string | undefined;
+  brokerUrl: string | undefined;
+  mongodbUri: string | undefined;
+  dashboardPublicKey: string | undefined;
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
   serviceName: string;
@@ -68,12 +81,17 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): EnvConfig {
     const formattedIssues = parsed.error.issues
       .map((issue) => `- ${issue.path.join('.') || 'env'}: ${issue.message}`)
       .join('\n');
-    throw new Error(`Invalid environment configuration:\n${formattedIssues}`);
+    throw new Error(invalidConfig(formattedIssues));
   }
 
   const corsOrigins = parseCorsOrigins(parsed.data.CORS_ORIGIN);
 
   return {
+    visibleJobStatus: parsed.data.VISIBLE_JOB_STATUS,
+    outboxUri: parsed.data.DASHBOARD_OUTBOX_URL,
+    brokerUrl: parsed.data.RABBITMQ_URL,
+    mongodbUri: parsed.data.MONGODB_URI,
+    dashboardPublicKey: parsed.data.DASHBOARD_PUBLIC_KEY,
     nodeEnv: parsed.data.NODE_ENV,
     port: parsed.data.PORT,
     serviceName: parsed.data.SERVICE_NAME,

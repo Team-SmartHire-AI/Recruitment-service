@@ -27,7 +27,7 @@ export function createApp(container: AppContainer = createContainer()): Express 
     res.status(HTTP_STATUS.NO_CONTENT).end();
   });
 
-  app.use(createApiRouter(container.healthController));
+  app.use(createApiRouter(container));
 
   app.use(notFoundMiddleware);
   app.use(errorMiddleware);
