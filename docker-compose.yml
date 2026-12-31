@@ -1,0 +1,16 @@
+services:
+  recruitment-service:
+    build: .
+    container_name: smarthire-recruitment-service
+    env_file:
+      - .env
+    ports:
+      - '127.0.0.1:${PORT:-3002}:${PORT:-3002}'
+    networks:
+      - smarthire-network
+    restart: unless-stopped
+
+networks:
+  smarthire-network:
+    external: true
+    name: smarthire-network
