@@ -390,6 +390,9 @@ test('returns structured job details only to the owning recruiter', async ({ req
             publish: async () => {
               throw new Error('Unexpected publish');
             },
+            unpublish: async () => {
+              throw new Error('Unexpected unpublish');
+            },
           },
         }),
       ),
@@ -557,6 +560,7 @@ test('returns 500 when job persistence fails', async ({ request }) => {
           },
           findOwned: async () => null,
           publish: async () => null,
+          unpublish: async () => null,
           listOwned: async () => {
             throw new Error('Database unavailable');
           },
@@ -574,7 +578,7 @@ test('returns 500 when job persistence fails', async ({ request }) => {
   }
 });
 
-test('publishes only complete owned drafts and guards against concurrent changes', async ({
+test('publishes, unpublishes and republishes owned jobs with lifecycle guards', async ({
   request,
 }) => {
   const uri = process.env.TEST_MONGODB_URI;
@@ -604,7 +608,10 @@ test('publishes only complete owned drafts and guards against concurrent changes
     ]);
     const jobs = new (class extends JobRepository {
       override async publish(current: Parameters<JobRepository['publish']>[0]) {
-        if (current.id === insertedIds[4].toHexString()) {
+        if (
+          current.id === insertedIds[2].toHexString() ||
+          current.id === insertedIds[4].toHexString()
+        ) {
           await this.update(current, { title: '' });
         }
         return super.publish(current);
@@ -613,10 +620,16 @@ test('publishes only complete owned drafts and guards against concurrent changes
     const verifyRecruiter = createIdentityClient(await listen(identity));
     app = createServer(createApp(createContainer({ jobs, verifyRecruiter })));
     const url = (await listen(app)) + '/jobs';
-    const publish = (id: ObjectId | string, token = 'RECRUITER') =>
-      request.patch(`${url}/${id}/publish`, {
+    const transition = (
+      action: 'publish' | 'unpublish',
+      id: ObjectId | string,
+      token = 'RECRUITER',
+    ) =>
+      request.patch(`${url}/${id}/${action}`, {
         headers: token ? { authorization: `Bearer ${token}` } : {},
       });
+    const publish = (id: ObjectId | string, token?: string) => transition('publish', id, token);
+    const unpublish = (id: ObjectId | string, token?: string) => transition('unpublish', id, token);
 
     for (const [token, status] of [
       ['', 401],
@@ -626,6 +639,7 @@ test('publishes only complete owned drafts and guards against concurrent changes
       ['other-recruiter', 404],
     ] as const) {
       expect((await publish(insertedIds[0], token)).status()).toBe(status);
+      expect((await unpublish(insertedIds[0], token)).status()).toBe(status);
     }
     expect((await publish('bad-id')).status()).toBe(400);
     expect((await publish(new ObjectId())).status()).toBe(404);
@@ -645,6 +659,10 @@ test('publishes only complete owned drafts and guards against concurrent changes
     for (const index of [2, 3, 4]) {
       expect((await publish(insertedIds[index])).status()).toBe(409);
     }
+    expect(await collection.findOne({ _id: insertedIds[2] })).toMatchObject({
+      status: 'UNPUBLISHED',
+      title: '',
+    });
     expect(await collection.findOne({ _id: insertedIds[4] })).toMatchObject({
       status: 'DRAFT',
       title: '',
@@ -664,6 +682,52 @@ test('publishes only complete owned drafts and guards against concurrent changes
       createdAt: createdAt.toISOString(),
     });
     expect(Date.parse(data.updatedAt)).toBeGreaterThan(createdAt.getTime());
+
+    expect((await publish(insertedIds[0])).status()).toBe(409);
+    expect((await unpublish('bad-id')).status()).toBe(400);
+    expect((await unpublish(new ObjectId())).status()).toBe(404);
+    for (const index of [1, 2, 3]) {
+      expect((await unpublish(insertedIds[index])).status()).toBe(409);
+    }
+
+    const unpublishResponses = await Promise.all([
+      unpublish(insertedIds[0]),
+      unpublish(insertedIds[0]),
+    ]);
+    expect(unpublishResponses.map((response) => response.status()).sort()).toEqual([200, 409]);
+    const unpublished = await unpublishResponses.find((response) => response.ok())!.json();
+    expect(unpublished.data).toMatchObject({
+      ...data,
+      status: 'UNPUBLISHED',
+      updatedAt: expect.any(String),
+    });
+    const headers = { authorization: 'Bearer RECRUITER' };
+    const unpublishedList = await request.get(`${url}?status=UNPUBLISHED`, { headers });
+    expect(unpublishedList.status()).toBe(200);
+    expect(await unpublishedList.json()).toMatchObject({
+      data: { jobs: expect.arrayContaining([expect.objectContaining({ id: data.id })]) },
+    });
+    const publishedList = await request.get(`${url}?status=PUBLISHED`, { headers });
+    expect(publishedList.status()).toBe(200);
+    expect(await publishedList.json()).toMatchObject({ data: { jobs: [] } });
+
+    const editTitle = (title: string) =>
+      request.patch(`${url}/${data.id}`, { headers, data: { title } });
+    expect((await editTitle('')).status()).toBe(200);
+    const invalidRepublish = await publish(insertedIds[0]);
+    expect(invalidRepublish.status()).toBe(400);
+    expect(await invalidRepublish.json()).toMatchObject({
+      error: { code: 'VALIDATION_ERROR', details: [expect.objectContaining({ path: 'title' })] },
+    });
+    expect(await collection.findOne({ _id: insertedIds[0] })).toMatchObject({
+      status: 'UNPUBLISHED',
+    });
+    expect((await editTitle(fields.title)).status()).toBe(200);
+    const republished = await publish(insertedIds[0]);
+    expect(republished.status()).toBe(200);
+    expect(await republished.json()).toMatchObject({
+      data: { id: data.id, status: 'PUBLISHED', ...fields },
+    });
     expect(await applications.findOne({ _id: insertedId })).toEqual({
       ...application,
       _id: insertedId,

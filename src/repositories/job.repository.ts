@@ -13,6 +13,7 @@ export interface IJobRepository {
   ): Promise<{ jobs: JobSummary[]; total: number }>;
   update(current: SavedJob, fields: JobFields): Promise<SavedJob | null>;
   publish(current: SavedJob): Promise<SavedJob | null>;
+  unpublish(current: SavedJob): Promise<SavedJob | null>;
 }
 
 function toSavedJob(job: WithId<Job> | null): SavedJob | null {
@@ -35,11 +36,11 @@ export class JobRepository implements IJobRepository {
 
   async publish(current: SavedJob): Promise<SavedJob | null> {
     const missing = { $exists: false };
-    // Match the validated content so a concurrent draft edit cannot bypass validation.
+    // Match the validated content so a concurrent edit cannot bypass validation.
     const filter = {
       _id: new ObjectId(current.id),
       recruiterId: current.recruiterId,
-      status: 'DRAFT' as const,
+      status: current.status,
       title: current.title ?? missing,
       description: current.description ?? missing,
       responsibilities: current.responsibilities ?? missing,
@@ -53,6 +54,16 @@ export class JobRepository implements IJobRepository {
       await this.jobs.findOneAndUpdate(
         filter,
         { $set: { status: 'PUBLISHED' }, $currentDate: { updatedAt: true } },
+        { returnDocument: 'after' },
+      ),
+    );
+  }
+
+  async unpublish(current: SavedJob): Promise<SavedJob | null> {
+    return toSavedJob(
+      await this.jobs.findOneAndUpdate(
+        { _id: new ObjectId(current.id), recruiterId: current.recruiterId, status: 'PUBLISHED' },
+        { $set: { status: 'UNPUBLISHED' }, $currentDate: { updatedAt: true } },
         { returnDocument: 'after' },
       ),
     );

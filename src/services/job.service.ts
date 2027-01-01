@@ -20,6 +20,7 @@ export interface IJobService {
   listOwnedJobs(recruiterId: string, query: unknown): Promise<JobPage>;
   update(recruiterId: string, id: string, fields: unknown): Promise<SavedJob>;
   publish(recruiterId: string, id: string): Promise<SavedJob>;
+  unpublish(recruiterId: string, id: string): Promise<SavedJob>;
 }
 
 export class JobService implements IJobService {
@@ -69,9 +70,9 @@ export class JobService implements IJobService {
 
   async publish(recruiterId: string, id: string): Promise<SavedJob> {
     const current = await this.getOwnedJob(recruiterId, id);
-    if (current.status !== 'DRAFT') {
+    if (current.status !== 'DRAFT' && current.status !== 'UNPUBLISHED') {
       throw new AppError(
-        'Only draft jobs can be published',
+        'Only draft or unpublished jobs can be published',
         HTTP_STATUS.CONFLICT,
         ERROR_CODES.CONFLICT,
       );
@@ -86,5 +87,25 @@ export class JobService implements IJobService {
       );
     }
     return published;
+  }
+
+  async unpublish(recruiterId: string, id: string): Promise<SavedJob> {
+    const current = await this.getOwnedJob(recruiterId, id);
+    if (current.status !== 'PUBLISHED') {
+      throw new AppError(
+        'Only published jobs can be unpublished',
+        HTTP_STATUS.CONFLICT,
+        ERROR_CODES.CONFLICT,
+      );
+    }
+    const unpublished = await this.jobs.unpublish(current);
+    if (!unpublished) {
+      throw new AppError(
+        'Job changed. Retry unpublishing.',
+        HTTP_STATUS.CONFLICT,
+        ERROR_CODES.CONFLICT,
+      );
+    }
+    return unpublished;
   }
 }

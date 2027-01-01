@@ -89,7 +89,7 @@ The standard success response contains `data.jobs` and `data.pagination`. Jobs a
 
 ## Publish a draft
 
-Send `PATCH /jobs/:jobId/publish` with an Identity recruiter access token and no request body. Only the active recruiter who owns the draft can publish it.
+Send `PATCH /jobs/:jobId/publish` with an Identity recruiter access token and no request body. An active recruiter can publish a draft or republish an unpublished job they own. Both transitions validate the current stored requirements.
 
 A draft needs a nonblank title and description, at least one nonblank responsibility, and at least one required skill. Preferred skills, experience bounds, and educational qualifications are optional. Supplied skills must be nonblank and unique across both groups. Supplied experience bounds must be nonnegative and ordered, and qualifications cannot contain blank entries.
 
@@ -98,4 +98,15 @@ The API returns `200` with the updated job in `data`. Its status is now `PUBLISH
 - `400` for an invalid job ID or stored content. Field errors appear in `error.details`, for example `[{ "path": "title", "message": "Supply a nonblank value" }]`.
 - `401` for missing or invalid credentials, or `403` if the account cannot act as an active recruiter.
 - `404` if the job is missing or belongs to another recruiter.
-- `409` if the job is outside the draft state or changed during publication.
+- `409` if the job is already published or closed, or changed during publication.
+
+### Unpublish a job
+
+Send `PATCH /jobs/:jobId/unpublish` with an Identity recruiter access token and no request body. The active recruiter who owns the published job receives `200` with the updated job in `data` and status `UNPUBLISHED`. Job requirements and existing application histories are preserved. The publish endpoint can restore the job to `PUBLISHED` after validation.
+
+- `400` for an invalid job ID.
+- `401` for missing or invalid credentials, or `403` if the account cannot act as an active recruiter.
+- `404` if the job is missing or belongs to another recruiter.
+- `409` if the job is outside the published state or its status changed before the update.
+
+Candidate discovery and submission checks are tracked in TASK-12 and will use `PUBLISHED` as the eligible status.
