@@ -1,10 +1,16 @@
 import { createServer, type Server } from 'node:http';
+import { MongoClient } from 'mongodb';
+import { createContainer } from './container';
+import { JobRepository } from './repositories/job.repository';
+import type { Job } from './db/jobs';
 import { createApp } from './app';
 import { env } from './config/env';
 import { logger } from './config/logger';
 import { APP_LIMITS, LOG_MESSAGES } from './constants/index';
 
-const app = createApp();
+const mongo = env.mongodbUri ? new MongoClient(env.mongodbUri) : undefined;
+const jobs = mongo && new JobRepository(mongo.db().collection<Job>('jobs'));
+const app = createApp(createContainer({ jobs }));
 const server: Server = createServer(app);
 
 let isShuttingDown = false;
@@ -36,7 +42,13 @@ function gracefulShutdown(signal: string, exitCode = 0): void {
 
   forceExitTimer.unref();
 
-  server.close((err) => {
+  server.close(async (err) => {
+    try {
+      await mongo?.close();
+    } catch {
+      logger.error('Failed to close MongoDB client');
+      shutdownExitCode = 1;
+    }
     clearTimeout(forceExitTimer);
     if (err) {
       logger.error({ err }, LOG_MESSAGES.SERVER_CLOSE_ERROR);

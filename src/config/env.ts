@@ -23,6 +23,13 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3002),
   SERVICE_NAME: z.string().trim().min(1).default('recruitment-service'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  IDENTITY_SERVICE_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:3001'),
+  MONGODB_URI: z
+    .string()
+    .regex(/^mongodb(?:\+srv)?:\/\/[^/]+\/[^/?]+/, {
+      message: 'Must be a MongoDB URI with an explicit database name',
+    })
+    .optional(),
   CORS_ORIGIN: z.string().trim().min(1).default('http://localhost:5173'),
 });
 
@@ -56,6 +63,8 @@ export interface EnvConfig {
   serviceName: string;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   corsOrigins: string[];
+  identityServiceUrl: string;
+  mongodbUri?: string;
   isDevelopment: boolean;
   isTest: boolean;
   isProduction: boolean;
@@ -79,6 +88,8 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): EnvConfig {
     serviceName: parsed.data.SERVICE_NAME,
     logLevel: parsed.data.LOG_LEVEL,
     corsOrigins,
+    identityServiceUrl: parsed.data.IDENTITY_SERVICE_URL,
+    mongodbUri: parsed.data.MONGODB_URI,
     isDevelopment: parsed.data.NODE_ENV === 'development',
     isTest: parsed.data.NODE_ENV === 'test',
     isProduction: parsed.data.NODE_ENV === 'production',
