@@ -21,6 +21,7 @@ export interface IJobService {
   update(recruiterId: string, id: string, fields: unknown): Promise<SavedJob>;
   publish(recruiterId: string, id: string): Promise<SavedJob>;
   unpublish(recruiterId: string, id: string): Promise<SavedJob>;
+  close(recruiterId: string, id: string): Promise<SavedJob>;
 }
 
 export class JobService implements IJobService {
@@ -107,5 +108,25 @@ export class JobService implements IJobService {
       );
     }
     return unpublished;
+  }
+
+  async close(recruiterId: string, id: string): Promise<SavedJob> {
+    const current = await this.getOwnedJob(recruiterId, id);
+    if (current.status !== 'PUBLISHED' && current.status !== 'UNPUBLISHED') {
+      throw new AppError(
+        'Only published or unpublished jobs can be closed',
+        HTTP_STATUS.CONFLICT,
+        ERROR_CODES.CONFLICT,
+      );
+    }
+    const closed = await this.jobs.close(current);
+    if (!closed) {
+      throw new AppError(
+        'Job changed. Retry closing.',
+        HTTP_STATUS.CONFLICT,
+        ERROR_CODES.CONFLICT,
+      );
+    }
+    return closed;
   }
 }

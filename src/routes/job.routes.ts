@@ -31,5 +31,8 @@ export function createJobRouter(
   router.patch('/:jobId/unpublish', async (req, res: RecruiterResponse) => {
     await controller.unpublish(res.locals.recruiterId, req.params.jobId, res);
   });
+  router.patch('/:jobId/close', async (req, res: RecruiterResponse) => {
+    await controller.close(res.locals.recruiterId, req.params.jobId, res);
+  });
   return router;
 }

@@ -17,6 +17,7 @@ it('validates list queries before fetching and uses the repository total', async
     findOwned: vi.fn(),
     publish: vi.fn(),
     unpublish: vi.fn(),
+    close: vi.fn(),
     listOwned,
     update: vi.fn(),
   });
@@ -49,6 +50,7 @@ it('loads jobs only within the authenticated recruiter scope', async () => {
     update,
     publish: vi.fn(),
     unpublish: vi.fn(),
+    close: vi.fn(),
   });
 
   await expect(service.getOwnedJob(recruiterId, 'malformed')).rejects.toMatchObject({

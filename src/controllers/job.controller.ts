@@ -41,4 +41,9 @@ export class JobController {
     const job = await this.service.unpublish(recruiterId, id);
     sendSuccess(res, HTTP_STATUS.OK, 'Job unpublished successfully', job);
   }
+
+  async close(recruiterId: string, id: string, res: Response): Promise<void> {
+    const job = await this.service.close(recruiterId, id);
+    sendSuccess(res, HTTP_STATUS.OK, 'Job closed successfully', job);
+  }
 }

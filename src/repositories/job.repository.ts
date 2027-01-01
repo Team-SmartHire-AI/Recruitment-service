@@ -14,6 +14,7 @@ export interface IJobRepository {
   update(current: SavedJob, fields: JobFields): Promise<SavedJob | null>;
   publish(current: SavedJob): Promise<SavedJob | null>;
   unpublish(current: SavedJob): Promise<SavedJob | null>;
+  close(current: SavedJob): Promise<SavedJob | null>;
 }
 
 function toSavedJob(job: WithId<Job> | null): SavedJob | null {
@@ -64,6 +65,16 @@ export class JobRepository implements IJobRepository {
       await this.jobs.findOneAndUpdate(
         { _id: new ObjectId(current.id), recruiterId: current.recruiterId, status: 'PUBLISHED' },
         { $set: { status: 'UNPUBLISHED' }, $currentDate: { updatedAt: true } },
+        { returnDocument: 'after' },
+      ),
+    );
+  }
+
+  async close(current: SavedJob): Promise<SavedJob | null> {
+    return toSavedJob(
+      await this.jobs.findOneAndUpdate(
+        { _id: new ObjectId(current.id), recruiterId: current.recruiterId, status: current.status },
+        { $set: { status: 'CLOSED' }, $currentDate: { updatedAt: true } },
         { returnDocument: 'after' },
       ),
     );

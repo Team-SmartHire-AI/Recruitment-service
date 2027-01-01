@@ -109,4 +109,13 @@ Send `PATCH /jobs/:jobId/unpublish` with an Identity recruiter access token and 
 - `404` if the job is missing or belongs to another recruiter.
 - `409` if the job is outside the published state or its status changed before the update.
 
+### Close a job
+
+Send `PATCH /jobs/:jobId/close` with an Identity recruiter access token and no request body. An active recruiter can close a published or unpublished job they own. Success returns `200` with the updated job in `data` and status `CLOSED`. Existing applications and their histories stay linked. Closure is permanent.
+
+- `400` for an invalid job ID.
+- `401` for missing or invalid credentials, or `403` if the account cannot act as an active recruiter.
+- `404` if the job is missing or belongs to another recruiter.
+- `409` if the job is a draft, already closed, or its status changed before the update.
+
 Candidate discovery and submission checks are tracked in TASK-12 and will use `PUBLISHED` as the eligible status.

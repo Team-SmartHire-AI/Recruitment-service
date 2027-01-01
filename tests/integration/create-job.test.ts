@@ -390,6 +390,9 @@ test('returns structured job details only to the owning recruiter', async ({ req
             publish: async () => {
               throw new Error('Unexpected publish');
             },
+            close: async () => {
+              throw new Error('Unexpected close');
+            },
             unpublish: async () => {
               throw new Error('Unexpected unpublish');
             },
@@ -561,6 +564,7 @@ test('returns 500 when job persistence fails', async ({ request }) => {
           findOwned: async () => null,
           publish: async () => null,
           unpublish: async () => null,
+          close: async () => null,
           listOwned: async () => {
             throw new Error('Database unavailable');
           },
@@ -621,7 +625,7 @@ test('publishes, unpublishes and republishes owned jobs with lifecycle guards', 
     app = createServer(createApp(createContainer({ jobs, verifyRecruiter })));
     const url = (await listen(app)) + '/jobs';
     const transition = (
-      action: 'publish' | 'unpublish',
+      action: 'publish' | 'unpublish' | 'close',
       id: ObjectId | string,
       token = 'RECRUITER',
     ) =>
@@ -630,6 +634,7 @@ test('publishes, unpublishes and republishes owned jobs with lifecycle guards', 
       });
     const publish = (id: ObjectId | string, token?: string) => transition('publish', id, token);
     const unpublish = (id: ObjectId | string, token?: string) => transition('unpublish', id, token);
+    const closeJob = (id: ObjectId | string, token?: string) => transition('close', id, token);
 
     for (const [token, status] of [
       ['', 401],
@@ -640,6 +645,7 @@ test('publishes, unpublishes and republishes owned jobs with lifecycle guards', 
     ] as const) {
       expect((await publish(insertedIds[0], token)).status()).toBe(status);
       expect((await unpublish(insertedIds[0], token)).status()).toBe(status);
+      expect((await closeJob(insertedIds[0], token)).status()).toBe(status);
     }
     expect((await publish('bad-id')).status()).toBe(400);
     expect((await publish(new ObjectId())).status()).toBe(404);
@@ -684,6 +690,9 @@ test('publishes, unpublishes and republishes owned jobs with lifecycle guards', 
     expect(Date.parse(data.updatedAt)).toBeGreaterThan(createdAt.getTime());
 
     expect((await publish(insertedIds[0])).status()).toBe(409);
+    expect((await closeJob('bad-id')).status()).toBe(400);
+    expect((await closeJob(new ObjectId())).status()).toBe(404);
+    expect((await closeJob(insertedIds[1])).status()).toBe(409);
     expect((await unpublish('bad-id')).status()).toBe(400);
     expect((await unpublish(new ObjectId())).status()).toBe(404);
     for (const index of [1, 2, 3]) {
@@ -743,6 +752,32 @@ test('publishes, unpublishes and republishes owned jobs with lifecycle guards', 
         pagination: { total: 2 },
         jobs: expect.arrayContaining([expect.objectContaining({ id: data.id })]),
       },
+    });
+
+    const closeResponses = await Promise.all([closeJob(data.id), closeJob(data.id)]);
+    expect(closeResponses.map((response) => response.status()).sort()).toEqual([200, 409]);
+    const closed = await closeResponses.find((response) => response.ok())!.json();
+    expect(closed.data).toMatchObject({ id: data.id, status: 'CLOSED', ...fields });
+    expect(Date.parse(closed.data.updatedAt)).toBeGreaterThan(createdAt.getTime());
+    expect((await closeJob(data.id)).status()).toBe(409);
+    expect((await publish(data.id)).status()).toBe(409);
+    expect((await unpublish(data.id)).status()).toBe(409);
+    expect((await editTitle('New title')).status()).toBe(409);
+    const closedUnpublished = await closeJob(insertedIds[2]);
+    expect(closedUnpublished.status()).toBe(200);
+    expect(await closedUnpublished.json()).toMatchObject({ data: { status: 'CLOSED' } });
+
+    const remainingPublished = await request.get(`${url}?status=PUBLISHED`, { headers });
+    expect((await remainingPublished.json()).data.jobs.map((job: { id: string }) => job.id)).toEqual([
+      insertedIds[5].toHexString(),
+    ]);
+    const closedList = await request.get(`${url}?status=CLOSED`, { headers });
+    expect(await closedList.json()).toMatchObject({
+      data: { jobs: expect.arrayContaining([expect.objectContaining({ id: data.id })]) },
+    });
+    expect(await applications.findOne({ _id: insertedId })).toEqual({
+      ...application,
+      _id: insertedId,
     });
   } finally {
     if (app) await close(app);
