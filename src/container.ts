@@ -28,6 +28,12 @@ export function createContainer(overrides: ContainerOverrides = {}): AppContaine
 
   const jobService: IJobService = new JobService(
     overrides.jobs ?? {
+      async listPublished() {
+        throw AppError.internal('Job storage is unconfigured');
+      },
+      async findPublished() {
+        throw AppError.internal('Job storage is unconfigured');
+      },
       async insert() {
         throw AppError.internal('Job storage is unconfigured');
       },

@@ -6,7 +6,7 @@ import { MongoClient, ObjectId } from 'mongodb';
 import { createApp } from '../../src/app';
 import { createIdentityClient } from '../../src/clients/identity.client';
 import { createContainer } from '../../src/container';
-import { JOB_STATUSES, setupJobs } from '../../src/db/jobs';
+import { createJobDraft, JOB_STATUSES, setupJobs } from '../../src/db/jobs';
 import { JobRepository } from '../../src/repositories/job.repository';
 
 async function listen(server: Server): Promise<string> {
@@ -380,6 +380,8 @@ test('returns structured job details only to the owning recruiter', async ({ req
               throw new Error('Unexpected insert');
             },
             listOwned: async () => ({ jobs: [], total: 0 }),
+            listPublished: async () => ({ jobs: [], total: 0 }),
+            findPublished: async () => null,
             findOwned: async (id, owner) => {
               lookups++;
               return jobs.find((job) => job.id === id && job.recruiterId === owner) ?? null;
@@ -561,6 +563,8 @@ test('returns 500 when job persistence fails', async ({ request }) => {
           insert: async () => {
             throw new Error('Persistence failed');
           },
+          listPublished: async () => ({ jobs: [], total: 0 }),
+          findPublished: async () => null,
           findOwned: async () => null,
           publish: async () => null,
           unpublish: async () => null,
@@ -768,9 +772,9 @@ test('publishes, unpublishes and republishes owned jobs with lifecycle guards', 
     expect(await closedUnpublished.json()).toMatchObject({ data: { status: 'CLOSED' } });
 
     const remainingPublished = await request.get(`${url}?status=PUBLISHED`, { headers });
-    expect((await remainingPublished.json()).data.jobs.map((job: { id: string }) => job.id)).toEqual([
-      insertedIds[5].toHexString(),
-    ]);
+    expect(
+      (await remainingPublished.json()).data.jobs.map((job: { id: string }) => job.id),
+    ).toEqual([insertedIds[5].toHexString()]);
     const closedList = await request.get(`${url}?status=CLOSED`, { headers });
     expect(await closedList.json()).toMatchObject({
       data: { jobs: expect.arrayContaining([expect.objectContaining({ id: data.id })]) },
@@ -787,5 +791,86 @@ test('publishes, unpublishes and republishes owned jobs with lifecycle guards', 
     } finally {
       await client.close();
     }
+  }
+});
+
+test('public discovery exposes only published jobs and candidate fields', async ({ request }) => {
+  const uri = process.env.TEST_MONGODB_URI;
+  test.skip(!uri, 'Set TEST_MONGODB_URI to run MongoDB integration tests');
+  const client = new MongoClient(uri!);
+  const db = client.db('jobs_test_' + randomUUID());
+  let app: Server | undefined;
+  try {
+    const collection = await setupJobs(db);
+    const jobs = new JobRepository(collection);
+    const recruiterId = randomUUID();
+    const fields = {
+      title: 'Platform Developer',
+      description: 'Build infrastructure',
+      responsibilities: ['Maintain services'],
+      requiredSkills: ['TypeScript'],
+      preferredSkills: ['MongoDB'],
+      minExperience: 1,
+      maxExperience: 4,
+      educationalQualifications: ['Degree or equivalent experience'],
+    };
+    const seed = await collection.insertMany(
+      JOB_STATUSES.map((status) => ({
+        ...createJobDraft(recruiterId, fields),
+        status,
+        ...(status === 'PUBLISHED' && { applicationRevision: 1 }),
+      })),
+    );
+    const publishedId = seed.insertedIds[1]!.toHexString();
+    app = createServer(
+      createApp(
+        createContainer({
+          jobs,
+          verifyRecruiter: async () => {
+            throw new Error('Public routes must not verify recruiter identity');
+          },
+        }),
+      ),
+    );
+    const url = await listen(app);
+    const list = await request.get(url + '/public/jobs?search=developer&limit=1');
+    expect(list.status()).toBe(200);
+    expect((await list.json()).data).toMatchObject({
+      jobs: [{ id: publishedId, status: 'PUBLISHED', title: fields.title }],
+      pagination: { page: 1, limit: 1, total: 1, totalPages: 1 },
+    });
+    expect((await list.json()).data.jobs[0]).not.toHaveProperty('recruiterId');
+    const nextPage = await request.get(url + '/public/jobs?page=2&limit=1');
+    expect((await nextPage.json()).data).toMatchObject({ jobs: [], pagination: { total: 1 } });
+    expect((await request.get(url + '/public/jobs?status=DRAFT')).status()).toBe(400);
+    expect((await request.get(url + '/public/jobs/bad-id')).status()).toBe(400);
+
+    const detailUrl = url + '/public/jobs/' + publishedId;
+    const detail = await request.get(detailUrl);
+    expect(detail.status()).toBe(200);
+    const { data } = await detail.json();
+    expect(data).toMatchObject({ id: publishedId, ...fields });
+    expect(data).not.toHaveProperty('recruiterId');
+    expect(data).not.toHaveProperty('applicationRevision');
+
+    for (const id of [
+      seed.insertedIds[0],
+      seed.insertedIds[2],
+      seed.insertedIds[3],
+      new ObjectId(),
+    ]) {
+      expect((await request.get(url + '/public/jobs/' + id!.toHexString())).status()).toBe(404);
+    }
+    const published = (await jobs.findOwned(publishedId, recruiterId))!;
+    const unpublished = (await jobs.unpublish(published))!;
+    expect((await request.get(detailUrl)).status()).toBe(404);
+    await jobs.publish(unpublished);
+    expect((await request.get(detailUrl)).status()).toBe(200);
+    await jobs.close(published);
+    expect((await request.get(detailUrl)).status()).toBe(404);
+  } finally {
+    if (app) await close(app);
+    await db.dropDatabase();
+    await client.close();
   }
 });

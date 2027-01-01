@@ -6,6 +6,22 @@ import { sendSuccess } from '../utils/api-response';
 export class JobController {
   constructor(private readonly service: IJobService) {}
 
+  async listPublished(query: unknown, res: Response): Promise<void> {
+    const result = await this.service.listPublishedJobs(query);
+    sendSuccess(res, HTTP_STATUS.OK, 'Jobs retrieved successfully', result);
+  }
+
+  async getPublishedDetails(id: string, res: Response): Promise<void> {
+    const job = await this.service.getPublishedJob(id);
+    sendSuccess(res, HTTP_STATUS.OK, 'Job details retrieved successfully', {
+      ...job,
+      responsibilities: job.responsibilities ?? [],
+      requiredSkills: job.requiredSkills ?? [],
+      preferredSkills: job.preferredSkills ?? [],
+      educationalQualifications: job.educationalQualifications ?? [],
+    });
+  }
+
   async createDraft(recruiterId: string, fields: unknown, res: Response): Promise<void> {
     const job = await this.service.createDraft(recruiterId, fields);
     sendSuccess(res, HTTP_STATUS.CREATED, 'Job draft created successfully', job);

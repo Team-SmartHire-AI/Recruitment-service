@@ -3,18 +3,32 @@ import {
   createJobDraft,
   jobListQuery,
   jobPatch,
+  publicJobListQuery,
   validateJobEdit,
   validateJobForPublication,
 } from '../db/jobs';
 import { AppError } from '../errors/app.error';
-import type { IJobRepository, JobSummary, SavedJob } from '../repositories/job.repository';
+import type {
+  IJobRepository,
+  JobSummary,
+  PublicJob,
+  SavedJob,
+} from '../repositories/job.repository';
 
 interface JobPage {
   jobs: JobSummary[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
 }
 
+function validateJobId(id: string): void {
+  if (!/^[a-f\d]{24}$/i.test(id)) {
+    throw AppError.badRequest('Invalid job ID', ERROR_CODES.VALIDATION_ERROR);
+  }
+}
+
 export interface IJobService {
+  listPublishedJobs(query: unknown): Promise<JobPage>;
+  getPublishedJob(id: string): Promise<PublicJob>;
   createDraft(recruiterId: string, fields: unknown): Promise<SavedJob>;
   getOwnedJob(recruiterId: string, id: string): Promise<SavedJob>;
   listOwnedJobs(recruiterId: string, query: unknown): Promise<JobPage>;
@@ -27,14 +41,26 @@ export interface IJobService {
 export class JobService implements IJobService {
   constructor(private readonly jobs: IJobRepository) {}
 
+  async listPublishedJobs(query: unknown): Promise<JobPage> {
+    const filters = publicJobListQuery.parse(query);
+    const { page, limit } = filters;
+    const { jobs, total } = await this.jobs.listPublished(filters);
+    return { jobs, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+  }
+
+  async getPublishedJob(id: string): Promise<PublicJob> {
+    validateJobId(id);
+    const job = await this.jobs.findPublished(id);
+    if (!job) throw AppError.notFound('Job not found');
+    return job;
+  }
+
   async createDraft(recruiterId: string, fields: unknown): Promise<SavedJob> {
     return this.jobs.insert(createJobDraft(recruiterId, fields));
   }
 
   async getOwnedJob(recruiterId: string, id: string): Promise<SavedJob> {
-    if (!/^[a-f\d]{24}$/i.test(id)) {
-      throw AppError.badRequest('Invalid job ID', ERROR_CODES.VALIDATION_ERROR);
-    }
+    validateJobId(id);
     const current = await this.jobs.findOwned(id, recruiterId);
     if (!current) throw AppError.notFound('Job not found');
     return current;
@@ -121,11 +147,7 @@ export class JobService implements IJobService {
     }
     const closed = await this.jobs.close(current);
     if (!closed) {
-      throw new AppError(
-        'Job changed. Retry closing.',
-        HTTP_STATUS.CONFLICT,
-        ERROR_CODES.CONFLICT,
-      );
+      throw new AppError('Job changed. Retry closing.', HTTP_STATUS.CONFLICT, ERROR_CODES.CONFLICT);
     }
     return closed;
   }

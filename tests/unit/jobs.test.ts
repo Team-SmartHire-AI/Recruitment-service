@@ -14,6 +14,8 @@ it('validates list queries before fetching and uses the repository total', async
   const listOwned = vi.fn(async () => ({ jobs: [], total: 11 }));
   const service = new JobService({
     insert: vi.fn(),
+    listPublished: vi.fn(),
+    findPublished: vi.fn(),
     findOwned: vi.fn(),
     publish: vi.fn(),
     unpublish: vi.fn(),
@@ -45,6 +47,8 @@ it('loads jobs only within the authenticated recruiter scope', async () => {
   const update = vi.fn();
   const service = new JobService({
     insert: vi.fn(),
+    listPublished: vi.fn(),
+    findPublished: vi.fn(),
     findOwned,
     listOwned: vi.fn(),
     update,

@@ -119,3 +119,26 @@ Send `PATCH /jobs/:jobId/close` with an Identity recruiter access token and no r
 - `409` if the job is a draft, already closed, or its status changed before the update.
 
 Candidate discovery and submission checks are tracked in TASK-12 and will use `PUBLISHED` as the eligible status.
+
+## Candidate job discovery
+
+`GET /public/jobs` returns published jobs without an access token. It supports
+`search` (title), `page` (default 1) and `limit` (default 10, maximum 100).
+Results use the existing jobs and pagination response format, ordered newest first.
+The endpoint rejects a supplied `status` filter.
+
+`GET /public/jobs/:jobId` returns published job requirements without the recruiter ID.
+Malformed IDs return `400`. Missing jobs and jobs in any other status return `404`.
+
+## Application availability
+
+The SCRUM-35 submission workflow must pass its validated application data to
+`insertApplicationForPublishedJob` in the application repository. It checks current
+publication status and saves the application in one transaction. If the job is
+unavailable, it returns a `409` error with “This job is no longer available for applications.”
+The transaction writes an internal job revision to serialize the insert with lifecycle
+changes. Submissions that commit before a lifecycle change remain linked to the job.
+
+Before enabling submissions, rerun `npm run db:setup` to allow the internal revision.
+The submission operation requires a MongoDB replica set or sharded cluster. Set
+`TEST_MONGODB_REPLICA_SET_URI` to enable the transaction integration test.

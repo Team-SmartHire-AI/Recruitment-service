@@ -4,7 +4,13 @@ import { jobUpdate, type Job, type JobFields, type JobListQuery } from '../db/jo
 export type SavedJob = Job & { id: string };
 export type JobSummary = Pick<SavedJob, 'id' | 'title' | 'status' | 'createdAt' | 'updatedAt'>;
 
+export type PublicJob = Omit<SavedJob, 'recruiterId'>;
+
 export interface IJobRepository {
+  findPublished(id: string): Promise<PublicJob | null>;
+  listPublished(
+    query: Omit<JobListQuery, 'status'>,
+  ): Promise<{ jobs: JobSummary[]; total: number }>;
   insert(draft: Job): Promise<SavedJob>;
   findOwned(id: string, recruiterId: string): Promise<SavedJob | null>;
   listOwned(
@@ -17,9 +23,9 @@ export interface IJobRepository {
   close(current: SavedJob): Promise<SavedJob | null>;
 }
 
-function toSavedJob(job: WithId<Job> | null): SavedJob | null {
+function toSavedJob(job: WithId<Job & { applicationRevision?: number }> | null): SavedJob | null {
   if (!job) return null;
-  const { _id, ...fields } = job;
+  const { _id, applicationRevision: _applicationRevision, ...fields } = job;
   return { ...fields, id: _id.toHexString() };
 }
 
@@ -33,6 +39,34 @@ export class JobRepository implements IJobRepository {
 
   async findOwned(id: string, recruiterId: string): Promise<SavedJob | null> {
     return toSavedJob(await this.jobs.findOne({ _id: new ObjectId(id), recruiterId }));
+  }
+
+  async findPublished(id: string): Promise<PublicJob | null> {
+    const job = await this.jobs.findOne<WithId<Omit<Job, 'recruiterId'>>>(
+      { _id: new ObjectId(id), status: 'PUBLISHED' },
+      {
+        projection: {
+          title: 1,
+          description: 1,
+          responsibilities: 1,
+          requiredSkills: 1,
+          preferredSkills: 1,
+          minExperience: 1,
+          maxExperience: 1,
+          educationalQualifications: 1,
+          status: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+    );
+    if (!job) return null;
+    const { _id, ...fields } = job;
+    return { ...fields, id: _id.toHexString() };
+  }
+
+  async listPublished(query: Omit<JobListQuery, 'status'>) {
+    return this.list({ status: 'PUBLISHED' }, query);
   }
 
   async publish(current: SavedJob): Promise<SavedJob | null> {
@@ -80,9 +114,11 @@ export class JobRepository implements IJobRepository {
     );
   }
 
-  async listOwned(recruiterId: string, { status, search, page, limit }: JobListQuery) {
-    const filter: Filter<Job> = { recruiterId };
-    if (status) filter.status = status;
+  async listOwned(recruiterId: string, { status, ...query }: JobListQuery) {
+    return this.list(status ? { recruiterId, status } : { recruiterId }, query);
+  }
+
+  private async list(filter: Filter<Job>, { search, page, limit }: Omit<JobListQuery, 'status'>) {
     if (search) {
       filter.title = { $regex: search.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'), $options: 'i' };
     }

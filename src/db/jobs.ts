@@ -12,6 +12,8 @@ export const jobListQuery = z.strictObject({
   limit: positiveIntegerQuery.pipe(z.int().max(100)).default(10),
 });
 
+export const publicJobListQuery = jobListQuery.omit({ status: true });
+
 export type JobListQuery = z.infer<typeof jobListQuery>;
 
 const list = z.array(z.string()).optional();
@@ -159,6 +161,7 @@ const validator = {
       minExperience: experience,
       maxExperience: experience,
       educationalQualifications: stringList,
+      applicationRevision: { bsonType: 'number', minimum: 0 },
       createdAt: { bsonType: 'date' },
       updatedAt: { bsonType: 'date' },
     },
