@@ -3,26 +3,34 @@ import { ObjectId } from 'mongodb';
 import { expect, it, vi } from 'vitest';
 import {
   createJobDraft,
+  JOB_STATUSES,
   jobUpdate,
+  type Job,
   validateJobEdit,
   validateJobForPublication,
 } from '../../src/db/jobs';
+import type { IJobRepository } from '../../src/repositories/job.repository';
 import { JobService } from '../../src/services/job.service';
+
+function mockJobs() {
+  return {
+    insert: vi.fn<IJobRepository['insert']>(),
+    listPublished: vi.fn<IJobRepository['listPublished']>(),
+    findPublished: vi.fn<IJobRepository['findPublished']>(),
+    findOwned: vi.fn<IJobRepository['findOwned']>(),
+    publish: vi.fn<IJobRepository['publish']>(),
+    unpublish: vi.fn<IJobRepository['unpublish']>(),
+    close: vi.fn<IJobRepository['close']>(),
+    listOwned: vi.fn<IJobRepository['listOwned']>(),
+    update: vi.fn<IJobRepository['update']>(),
+  };
+}
 
 it('validates list queries before fetching and uses the repository total', async () => {
   const recruiterId = randomUUID();
-  const listOwned = vi.fn(async () => ({ jobs: [], total: 11 }));
-  const service = new JobService({
-    insert: vi.fn(),
-    listPublished: vi.fn(),
-    findPublished: vi.fn(),
-    findOwned: vi.fn(),
-    publish: vi.fn(),
-    unpublish: vi.fn(),
-    close: vi.fn(),
-    listOwned,
-    update: vi.fn(),
-  });
+  const jobs = mockJobs();
+  const listOwned = jobs.listOwned.mockResolvedValue({ jobs: [], total: 11 });
+  const service = new JobService(jobs);
 
   for (const query of [{ page: '1.5' }, { limit: '101' }, { status: ['DRAFT'] }, { recruiterId }]) {
     await expect(service.listOwnedJobs(recruiterId, query)).rejects.toMatchObject({
@@ -41,21 +49,11 @@ it('loads jobs only within the authenticated recruiter scope', async () => {
   const recruiterId = randomUUID();
   const id = new ObjectId().toHexString();
   const job = { ...createJobDraft(recruiterId), id };
-  const findOwned = vi.fn(async (jobId: string, owner: string) =>
+  const jobs = mockJobs();
+  const findOwned = jobs.findOwned.mockImplementation(async (jobId, owner) =>
     jobId === id && owner === recruiterId ? job : null,
   );
-  const update = vi.fn();
-  const service = new JobService({
-    insert: vi.fn(),
-    listPublished: vi.fn(),
-    findPublished: vi.fn(),
-    findOwned,
-    listOwned: vi.fn(),
-    update,
-    publish: vi.fn(),
-    unpublish: vi.fn(),
-    close: vi.fn(),
-  });
+  const service = new JobService(jobs);
 
   await expect(service.getOwnedJob(recruiterId, 'malformed')).rejects.toMatchObject({
     statusCode: 400,
@@ -70,7 +68,98 @@ it('loads jobs only within the authenticated recruiter scope', async () => {
   await expect(service.update(randomUUID(), id, { status: 'PUBLISHED' })).rejects.toMatchObject(
     notFound,
   );
-  expect(update).not.toHaveBeenCalled();
+  expect(jobs.update).not.toHaveBeenCalled();
+});
+
+it('passes a verified recruiter draft and validated edits to persistence', async () => {
+  const recruiterId = randomUUID();
+  const id = new ObjectId().toHexString();
+  const draft = { ...createJobDraft(recruiterId, { maxExperience: 3 }), id };
+  const edited = { ...draft, requiredSkills: ['TypeScript'] };
+  const jobs = mockJobs();
+  jobs.insert.mockResolvedValue(draft);
+  jobs.findOwned.mockResolvedValue(draft);
+  jobs.update.mockResolvedValueOnce(edited).mockResolvedValueOnce(null);
+  const service = new JobService(jobs);
+
+  await expect(service.createDraft(recruiterId, { maxExperience: 3 })).resolves.toEqual(draft);
+  expect(jobs.insert).toHaveBeenCalledWith(
+    expect.objectContaining({ recruiterId, status: 'DRAFT', maxExperience: 3 }),
+  );
+  await expect(service.update(recruiterId, id, { minExperience: 4 })).rejects.toMatchObject({
+    name: 'ZodError',
+  });
+  expect(jobs.update).not.toHaveBeenCalled();
+  await expect(
+    service.update(recruiterId, id, { requiredSkills: [' TypeScript '] }),
+  ).resolves.toEqual(edited);
+  expect(jobs.update).toHaveBeenLastCalledWith(draft, { requiredSkills: ['TypeScript'] });
+  await expect(service.update(recruiterId, id, { title: 'Developer' })).rejects.toMatchObject({
+    statusCode: 409,
+    code: 'CONFLICT',
+  });
+});
+
+const lifecycle: Record<
+  Job['status'],
+  Partial<Record<'publish' | 'unpublish' | 'close', Job['status']>>
+> = {
+  DRAFT: { publish: 'PUBLISHED' },
+  PUBLISHED: { unpublish: 'UNPUBLISHED', close: 'CLOSED' },
+  UNPUBLISHED: { publish: 'PUBLISHED', close: 'CLOSED' },
+  CLOSED: {},
+};
+
+it.each(JOB_STATUSES)('enforces lifecycle actions from %s', async (status) => {
+  const recruiterId = randomUUID();
+  const id = new ObjectId().toHexString();
+  const current = {
+    ...createJobDraft(recruiterId, {
+      title: 'Developer',
+      description: 'Build APIs',
+      responsibilities: ['Maintain integrations'],
+      requiredSkills: ['TypeScript'],
+    }),
+    id,
+    status,
+  };
+  const jobs = mockJobs();
+  jobs.findOwned.mockResolvedValue(current);
+  const service = new JobService(jobs);
+
+  for (const action of ['publish', 'unpublish', 'close'] as const) {
+    const nextStatus = lifecycle[status][action];
+    if (nextStatus) {
+      const updated = { ...current, status: nextStatus };
+      jobs[action].mockResolvedValueOnce(updated).mockResolvedValueOnce(null);
+      await expect(service[action](recruiterId, id)).resolves.toEqual(updated);
+      expect(jobs[action]).toHaveBeenCalledWith(current);
+      await expect(service[action](recruiterId, id)).rejects.toMatchObject({ statusCode: 409 });
+    } else {
+      await expect(service[action](recruiterId, id)).rejects.toMatchObject({ statusCode: 409 });
+      expect(jobs[action]).not.toHaveBeenCalled();
+    }
+  }
+});
+
+it('uses the public job lookups and rejects recruiter filters', async () => {
+  const id = new ObjectId().toHexString();
+  const jobs = mockJobs();
+  jobs.findPublished.mockResolvedValue(null);
+  jobs.listPublished.mockResolvedValue({ jobs: [], total: 0 });
+  const service = new JobService(jobs);
+
+  await expect(service.listPublishedJobs({ status: 'DRAFT' })).rejects.toMatchObject({
+    name: 'ZodError',
+  });
+  expect(jobs.listPublished).not.toHaveBeenCalled();
+  await expect(service.listPublishedJobs({ search: ' Developer ' })).resolves.toEqual({
+    jobs: [],
+    pagination: { page: 1, limit: 10, total: 0, totalPages: 0 },
+  });
+  expect(jobs.listPublished).toHaveBeenCalledWith({ page: 1, limit: 10, search: 'Developer' });
+  await expect(service.getPublishedJob(id)).rejects.toMatchObject({ statusCode: 404 });
+  expect(jobs.findPublished).toHaveBeenCalledWith(id);
 });
 
 it('normalizes skill names and checks edits against the other stored group', () => {

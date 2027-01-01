@@ -7,6 +7,7 @@ import { createApp } from '../../src/app';
 import { createIdentityClient } from '../../src/clients/identity.client';
 import { createContainer } from '../../src/container';
 import { createJobDraft, JOB_STATUSES, setupJobs } from '../../src/db/jobs';
+import { insertApplicationForPublishedJob } from '../../src/repositories/application.repository';
 import { JobRepository } from '../../src/repositories/job.repository';
 
 async function listen(server: Server): Promise<string> {
@@ -171,6 +172,7 @@ test('creates and edits jobs through the API for authorized, valid requests', as
       { minExperience: -1 },
       { title: 123 },
       { requiredSkills: 'JavaScript' },
+      { requiredSkills: ['TypeScript', ' typescript '] },
       { requiredSkills: ['TypeScript'], preferredSkills: [' typescript '] },
     ]) {
       expect(
@@ -261,11 +263,13 @@ test('creates and edits jobs through the API for authorized, valid requests', as
     ]) {
       expect((await patch(data)).status()).toBe(400);
     }
+    const beforeInvalidRange = await collection.findOne({ _id });
     const invalidRange = await patch({ minExperience: 4 });
     expect(invalidRange.status()).toBe(400);
     expect(await invalidRange.json()).toMatchObject({
-      error: { details: [{ path: 'maxExperience' }] },
+      error: { code: 'VALIDATION_ERROR', details: [{ path: 'maxExperience' }] },
     });
+    expect(await collection.findOne({ _id })).toEqual(beforeInvalidRange);
     const invalidQualification = await patch({ educationalQualifications: [' '] });
     expect(invalidQualification.status()).toBe(400);
     expect(await invalidQualification.json()).toMatchObject({
@@ -287,7 +291,10 @@ test('creates and edits jobs through the API for authorized, valid requests', as
     const duplicate = await patch({ requiredSkills: [' redis '] });
     expect(duplicate.status()).toBe(400);
     expect(await duplicate.json()).toMatchObject({
-      error: { details: [{ message: expect.stringContaining('may only appear once') }] },
+      error: {
+        code: 'VALIDATION_ERROR',
+        details: [{ message: expect.stringContaining('may only appear once') }],
+      },
     });
     expect(await collection.findOne({ _id })).toEqual(beforeDuplicate);
 
@@ -343,6 +350,103 @@ test('creates and edits jobs through the API for authorized, valid requests', as
     }
   }
 });
+
+for (const action of ['unpublish', 'close'] as const) {
+  test(`rejects a stale application after recruiters ${action} the job`, async ({ request }) => {
+    const uri = process.env.TEST_MONGODB_REPLICA_SET_URI;
+    test.skip(!uri, 'Set TEST_MONGODB_REPLICA_SET_URI to run transaction tests');
+    const client = new MongoClient(uri!);
+    const db = client.db('jobs_test_' + randomUUID());
+    const recruiterId = randomUUID();
+    const identity = createIdentityStub(recruiterId, randomUUID());
+    let app: Server | undefined;
+    try {
+      const collection = await setupJobs(db);
+      const verifyRecruiter = createIdentityClient(await listen(identity));
+      const jobs = new JobRepository(collection);
+      app = createServer(createApp(createContainer({ jobs, verifyRecruiter })));
+      const url = await listen(app);
+      const headers = { authorization: 'Bearer RECRUITER' };
+      const draft = await request.post(url + '/jobs', {
+        headers,
+        data: {
+          title: 'Developer',
+          description: 'Build APIs',
+          responsibilities: ['Maintain integrations'],
+          requiredSkills: ['TypeScript'],
+        },
+      });
+      expect(draft.status()).toBe(201);
+      const id: string = (await draft.json()).data.id;
+      const jobUrl = url + '/jobs/' + id;
+      expect((await request.patch(jobUrl + '/publish', { headers })).status()).toBe(200);
+
+      const publicListUrl = url + '/public/jobs';
+      const publicDetailUrl = publicListUrl + '/' + id;
+      const page = await request.get(publicDetailUrl);
+      expect(page.status()).toBe(200);
+      const jobId = new ObjectId((await page.json()).data.id);
+      const original = {
+        candidateId: randomUUID(),
+        history: [
+          { status: 'SUBMITTED', at: new Date('2026-12-30T09:00:00Z') },
+          { status: 'IN_REVIEW', at: new Date('2026-12-30T10:00:00Z') },
+        ],
+      };
+      const applicationId = await insertApplicationForPublishedJob(db, jobId, original);
+      const applications = db.collection('applications');
+      const saved = { ...original, _id: applicationId, jobId };
+      const edit = await request.patch(jobUrl, { headers, data: { title: 'Senior Developer' } });
+      expect(edit.status()).toBe(200);
+      expect(await applications.findOne({ _id: applicationId })).toEqual(saved);
+
+      const transition = await request.patch(jobUrl + '/' + action, { headers });
+      expect(transition.status()).toBe(200);
+      expect(await transition.json()).toMatchObject({
+        data: { status: action === 'close' ? 'CLOSED' : 'UNPUBLISHED' },
+      });
+      expect((await request.get(publicDetailUrl)).status()).toBe(404);
+      const publicList = await request.get(publicListUrl);
+      expect(publicList.status()).toBe(200);
+      expect(await publicList.json()).toMatchObject({
+        data: { jobs: [], pagination: { total: 0 } },
+      });
+
+      const stale = { candidateId: randomUUID(), history: [original.history[0]] };
+      await expect(insertApplicationForPublishedJob(db, jobId, stale)).rejects.toMatchObject({
+        statusCode: 409,
+        code: 'CONFLICT',
+        message: 'This job is no longer available for applications.',
+      });
+      expect(await applications.find({ jobId }).toArray()).toEqual([saved]);
+
+      if (action === 'unpublish') {
+        expect((await request.patch(jobUrl + '/publish', { headers })).status()).toBe(200);
+        expect((await request.get(publicDetailUrl)).status()).toBe(200);
+        const restoredList = await request.get(publicListUrl);
+        expect(restoredList.status()).toBe(200);
+        expect(await restoredList.json()).toMatchObject({
+          data: { jobs: [{ id: jobId.toHexString() }], pagination: { total: 1 } },
+        });
+        const acceptedId = await insertApplicationForPublishedJob(db, jobId, stale);
+        expect(await applications.findOne({ _id: acceptedId })).toEqual({
+          ...stale,
+          _id: acceptedId,
+          jobId,
+        });
+        expect(await applications.findOne({ _id: applicationId })).toEqual(saved);
+      }
+    } finally {
+      if (app) await close(app);
+      await close(identity);
+      try {
+        await db.dropDatabase();
+      } finally {
+        await client.close();
+      }
+    }
+  });
+}
 
 test('returns structured job details only to the owning recruiter', async ({ request }) => {
   const recruiterId = randomUUID();

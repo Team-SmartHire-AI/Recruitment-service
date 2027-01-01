@@ -46,8 +46,19 @@ Use `jobUpdate(fields)` for partial content edits with a server-generated update
 Applications reference the job ObjectId through `applications.jobId` and remain separate
 from the editable job document.
 
-To include the MongoDB integration test, set `TEST_MONGODB_URI` to a local test server
-and run `npm test`. The test creates and drops its own randomly named database.
+### Run job tests
+
+Run `npm run test:unit` for the schema, validation, Identity, service, and repository
+unit tests. Run `npm run test:integration` for the HTTP and MongoDB tests. Recruiter
+HTTP tests use a local Identity stub.
+
+- Set `TEST_MONGODB_URI` to a local test MongoDB server to enable the job schema and HTTP cases.
+- Set `TEST_MONGODB_REPLICA_SET_URI` to a local MongoDB replica set to enable the stale-submission,
+  history-preservation, and transaction race cases. Both variables can point to the same test
+  replica set.
+
+Each database-backed case creates and drops its own randomly named database. Cases
+that need a missing test URI are reported as skipped.
 
 ## Create a job draft
 
@@ -58,6 +69,43 @@ Send `POST /jobs` with an Identity access token in the `Authorization: Bearer <a
 Every draft field is optional. The accepted fields are `title`, `description`, `responsibilities`, `requiredSkills`, `preferredSkills`, `minExperience`, `maxExperience`, and `educationalQualifications`. For example, send `{"title":"Backend Developer"}` or `{}`. If both experience bounds are present, the minimum must be less than or equal to the maximum. Both bounds must be nonnegative.
 
 A successful request returns `201` with the saved draft in `data`, including its ID, recruiter ID, `DRAFT` status, and timestamps. Rejected requests return `400` for invalid input, `401` for invalid credentials, `403` for an account without recruiter access, or `503` when Identity verification is unavailable.
+
+Example draft request with `Content-Type: application/json`:
+
+```json
+{
+  "title": "Backend Developer",
+  "description": "Build recruitment APIs",
+  "responsibilities": ["Maintain integrations"],
+  "requiredSkills": ["TypeScript"],
+  "minExperience": 1.5,
+  "maxExperience": 4
+}
+```
+
+Example `201` response:
+
+```json
+{
+  "success": true,
+  "message": "Job draft created successfully",
+  "data": {
+    "id": "507f1f77bcf86cd799439011",
+    "recruiterId": "67dff73b-6695-41cd-ad99-657cb131a06c",
+    "status": "DRAFT",
+    "title": "Backend Developer",
+    "description": "Build recruitment APIs",
+    "responsibilities": ["Maintain integrations"],
+    "requiredSkills": ["TypeScript"],
+    "preferredSkills": [],
+    "educationalQualifications": [],
+    "minExperience": 1.5,
+    "maxExperience": 4,
+    "createdAt": "2026-12-31T09:00:00.000Z",
+    "updatedAt": "2026-12-31T09:00:00.000Z"
+  }
+}
+```
 
 ## Update a job posting
 
@@ -70,6 +118,10 @@ Educational qualifications are optional. Supply an array of strings or use an em
 On create and when editing skills, the API trims skill names, collapses repeated whitespace, and preserves capitalization and list order. Blank names and case-insensitive duplicates within or across the two groups return `400`. To add, rename, or remove a skill, send the full desired array for that group. Send both arrays in one request to move a skill between groups, for example `{"requiredSkills":["TypeScript"],"preferredSkills":["Node.js","Docker"]}`.
 
 A successful request returns `200` with the updated posting in `data`. Existing applications and their histories stay linked to the same job. Invalid edits return `400`, missing or inaccessible jobs return `404`, and closed jobs or concurrent changes that invalidate the edit snapshot return `409`.
+
+For example, `{"title":"Senior Backend Developer","preferredSkills":[]}` changes the title
+and clears preferred skills. The response uses the draft's job shape with the current status
+and the message `Job updated successfully`.
 
 ## Get job details
 
@@ -86,6 +138,19 @@ Send `GET /jobs?status=DRAFT&search=developer&page=1&limit=10` with an Identity 
 All query parameters are optional. Filter by `DRAFT`, `PUBLISHED`, `UNPUBLISHED`, or `CLOSED`. Search matches a literal title substring, ignoring case and surrounding whitespace. A blank search applies no title filter. Pages start at 1 and the default page size is 10, with a maximum of 100. Invalid or unknown parameters return 400.
 
 The standard success response contains `data.jobs` and `data.pagination`. Jobs are ordered by creation date, newest first, with descending ID breaking ties. Each summary contains `id`, `status`, `createdAt`, `updatedAt`, and `title` when set. Pagination contains `page`, `limit`, `total`, and `totalPages`. A page beyond the last match returns an empty array with the same filtered totals. With no matches, both totals are zero.
+
+Example `200` response for a search with no matches:
+
+```json
+{
+  "success": true,
+  "message": "Jobs retrieved successfully",
+  "data": {
+    "jobs": [],
+    "pagination": { "page": 1, "limit": 10, "total": 0, "totalPages": 0 }
+  }
+}
+```
 
 ## Publish a draft
 
@@ -118,7 +183,14 @@ Send `PATCH /jobs/:jobId/close` with an Identity recruiter access token and no r
 - `404` if the job is missing or belongs to another recruiter.
 - `409` if the job is a draft, already closed, or its status changed before the update.
 
-Candidate discovery and submission checks are tracked in TASK-12 and will use `PUBLISHED` as the eligible status.
+### Lifecycle matrix
+
+| Current status | `/publish`                   | `/unpublish`  | `/close` | Public and open for applications |
+| -------------- | ---------------------------- | ------------- | -------- | -------------------------------- |
+| `DRAFT`        | `PUBLISHED` after validation | `409`         | `409`    | No                               |
+| `PUBLISHED`    | `409`                        | `UNPUBLISHED` | `CLOSED` | Yes                              |
+| `UNPUBLISHED`  | `PUBLISHED` after validation | `409`         | `CLOSED` | No                               |
+| `CLOSED`       | `409`                        | `409`         | `409`    | No                               |
 
 ## Candidate job discovery
 
@@ -129,13 +201,45 @@ The endpoint rejects a supplied `status` filter.
 
 `GET /public/jobs/:jobId` returns published job requirements without the recruiter ID.
 Malformed IDs return `400`. Missing jobs and jobs in any other status return `404`.
+The detail response uses the recruiter job detail shape with `status: "PUBLISHED"`
+and omits `recruiterId`.
+
+## Job API errors
+
+An inverted experience range returns `400` with details keyed by field:
+
+```json
+{
+  "success": false,
+  "message": "Validation failed",
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "details": [
+      { "path": "maxExperience", "message": "Must be greater than or equal to minExperience" }
+    ]
+  }
+}
+```
+
+| HTTP status | `error.code`            | When it occurs                                                                                                      |
+| ----------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `400`       | `INVALID_JSON`          | The body contains malformed JSON.                                                                                   |
+| `400`       | `VALIDATION_ERROR`      | The body, query, job ID, or stored publication requirements are invalid. Field validation includes `error.details`. |
+| `401`       | `UNAUTHORIZED`          | Recruiter credentials are missing or invalid.                                                                       |
+| `403`       | `FORBIDDEN`             | The account lacks active recruiter access.                                                                          |
+| `404`       | `NOT_FOUND`             | The job is missing, outside the recruiter's ownership, or unavailable on a public detail route.                     |
+| `409`       | `CONFLICT`              | The transition is invalid, the job is closed for editing, or a concurrent change invalidated the write.             |
+| `500`       | `INTERNAL_SERVER_ERROR` | An unexpected server error occurred.                                                                                |
+| `503`       | `SERVICE_UNAVAILABLE`   | Identity verification is unavailable.                                                                               |
 
 ## Application availability
 
 The SCRUM-35 submission workflow must pass its validated application data to
 `insertApplicationForPublishedJob` in the application repository. It checks current
 publication status and saves the application in one transaction. If the job is
-unavailable, it returns a `409` error with “This job is no longer available for applications.”
+unavailable, the repository throws `AppError` with status `409`, code `CONFLICT`,
+and message “This job is no longer available for applications.” The HTTP submission
+endpoint belongs to SCRUM-35.
 The transaction writes an internal job revision to serialize the insert with lifecycle
 changes. Submissions that commit before a lifecycle change remain linked to the job.
 
