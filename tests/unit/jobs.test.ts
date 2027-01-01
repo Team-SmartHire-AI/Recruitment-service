@@ -15,6 +15,7 @@ it('validates list queries before fetching and uses the repository total', async
   const service = new JobService({
     insert: vi.fn(),
     findOwned: vi.fn(),
+    publish: vi.fn(),
     listOwned,
     update: vi.fn(),
   });
@@ -40,7 +41,13 @@ it('loads jobs only within the authenticated recruiter scope', async () => {
     jobId === id && owner === recruiterId ? job : null,
   );
   const update = vi.fn();
-  const service = new JobService({ insert: vi.fn(), findOwned, listOwned: vi.fn(), update });
+  const service = new JobService({
+    insert: vi.fn(),
+    findOwned,
+    listOwned: vi.fn(),
+    update,
+    publish: vi.fn(),
+  });
 
   await expect(service.getOwnedJob(recruiterId, 'malformed')).rejects.toMatchObject({
     statusCode: 400,
@@ -167,6 +174,31 @@ it('allows unrelated edits to legacy qualifications and validates them before pu
       issues: expect.arrayContaining([
         expect.objectContaining({ path: ['educationalQualifications', 0] }),
       ]),
+    }),
+  );
+});
+
+it('reports missing publication fields alongside invalid stored requirements', () => {
+  const draft = {
+    ...createJobDraft(randomUUID()),
+    requiredSkills: ['TypeScript'],
+    preferredSkills: ['typescript'],
+    minExperience: 3,
+    maxExperience: 1,
+    educationalQualifications: [' '],
+  };
+  expect(() => validateJobForPublication(draft)).toThrow(
+    expect.objectContaining({
+      issues: expect.arrayContaining(
+        [
+          ['title'],
+          ['description'],
+          ['responsibilities'],
+          ['preferredSkills'],
+          ['maxExperience'],
+          ['educationalQualifications', 0],
+        ].map((path) => expect.objectContaining({ path })),
+      ),
     }),
   );
 });

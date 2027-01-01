@@ -109,9 +109,14 @@ const publishedFields = z.object({
 });
 
 export function validateJobForPublication(job: JobFields): void {
-  const content = draftFields.strip().parse(job);
-  skillGroups.parse(content);
-  publishedFields.parse(content);
+  const issues: z.ZodIssue[] = [];
+  for (const schema of [draftFields.strip(), skillGroups, publishedFields]) {
+    const result = schema.safeParse(job);
+    if (result.success) continue;
+    const reportedFields = new Set(issues.map((issue) => issue.path[0]));
+    issues.push(...result.error.issues.filter((issue) => !reportedFields.has(issue.path[0])));
+  }
+  if (issues.length) throw new z.ZodError(issues);
 }
 
 export function validateJobEdit(job: Job, fields: JobFields): void {

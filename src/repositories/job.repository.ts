@@ -12,6 +12,7 @@ export interface IJobRepository {
     query: JobListQuery,
   ): Promise<{ jobs: JobSummary[]; total: number }>;
   update(current: SavedJob, fields: JobFields): Promise<SavedJob | null>;
+  publish(current: SavedJob): Promise<SavedJob | null>;
 }
 
 function toSavedJob(job: WithId<Job> | null): SavedJob | null {
@@ -30,6 +31,31 @@ export class JobRepository implements IJobRepository {
 
   async findOwned(id: string, recruiterId: string): Promise<SavedJob | null> {
     return toSavedJob(await this.jobs.findOne({ _id: new ObjectId(id), recruiterId }));
+  }
+
+  async publish(current: SavedJob): Promise<SavedJob | null> {
+    const missing = { $exists: false };
+    // Match the validated content so a concurrent draft edit cannot bypass validation.
+    const filter = {
+      _id: new ObjectId(current.id),
+      recruiterId: current.recruiterId,
+      status: 'DRAFT' as const,
+      title: current.title ?? missing,
+      description: current.description ?? missing,
+      responsibilities: current.responsibilities ?? missing,
+      requiredSkills: current.requiredSkills ?? missing,
+      preferredSkills: current.preferredSkills ?? missing,
+      minExperience: current.minExperience ?? missing,
+      maxExperience: current.maxExperience ?? missing,
+      educationalQualifications: current.educationalQualifications ?? missing,
+    };
+    return toSavedJob(
+      await this.jobs.findOneAndUpdate(
+        filter,
+        { $set: { status: 'PUBLISHED' }, $currentDate: { updatedAt: true } },
+        { returnDocument: 'after' },
+      ),
+    );
   }
 
   async listOwned(recruiterId: string, { status, search, page, limit }: JobListQuery) {

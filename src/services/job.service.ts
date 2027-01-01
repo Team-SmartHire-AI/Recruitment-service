@@ -1,5 +1,11 @@
 import { ERROR_CODES, HTTP_STATUS } from '../constants/index';
-import { createJobDraft, jobListQuery, jobPatch, validateJobEdit } from '../db/jobs';
+import {
+  createJobDraft,
+  jobListQuery,
+  jobPatch,
+  validateJobEdit,
+  validateJobForPublication,
+} from '../db/jobs';
 import { AppError } from '../errors/app.error';
 import type { IJobRepository, JobSummary, SavedJob } from '../repositories/job.repository';
 
@@ -13,6 +19,7 @@ export interface IJobService {
   getOwnedJob(recruiterId: string, id: string): Promise<SavedJob>;
   listOwnedJobs(recruiterId: string, query: unknown): Promise<JobPage>;
   update(recruiterId: string, id: string, fields: unknown): Promise<SavedJob>;
+  publish(recruiterId: string, id: string): Promise<SavedJob>;
 }
 
 export class JobService implements IJobService {
@@ -58,5 +65,26 @@ export class JobService implements IJobService {
       );
     }
     return updated;
+  }
+
+  async publish(recruiterId: string, id: string): Promise<SavedJob> {
+    const current = await this.getOwnedJob(recruiterId, id);
+    if (current.status !== 'DRAFT') {
+      throw new AppError(
+        'Only draft jobs can be published',
+        HTTP_STATUS.CONFLICT,
+        ERROR_CODES.CONFLICT,
+      );
+    }
+    validateJobForPublication(current);
+    const published = await this.jobs.publish(current);
+    if (!published) {
+      throw new AppError(
+        'Job changed. Retry publication.',
+        HTTP_STATUS.CONFLICT,
+        ERROR_CODES.CONFLICT,
+      );
+    }
+    return published;
   }
 }

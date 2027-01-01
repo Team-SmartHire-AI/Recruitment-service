@@ -387,6 +387,9 @@ test('returns structured job details only to the owning recruiter', async ({ req
             update: async () => {
               throw new Error('Unexpected update');
             },
+            publish: async () => {
+              throw new Error('Unexpected publish');
+            },
           },
         }),
       ),
@@ -553,6 +556,7 @@ test('returns 500 when job persistence fails', async ({ request }) => {
             throw new Error('Persistence failed');
           },
           findOwned: async () => null,
+          publish: async () => null,
           listOwned: async () => {
             throw new Error('Database unavailable');
           },
@@ -567,5 +571,122 @@ test('returns 500 when job persistence fails', async ({ request }) => {
     expect((await request.get(url + '/jobs')).status()).toBe(500);
   } finally {
     await close(app);
+  }
+});
+
+test('publishes only complete owned drafts and guards against concurrent changes', async ({
+  request,
+}) => {
+  const uri = process.env.TEST_MONGODB_URI;
+  test.skip(!uri, 'Set TEST_MONGODB_URI to run MongoDB integration tests');
+  const client = new MongoClient(uri!);
+  const db = client.db('jobs_test_' + randomUUID());
+  const recruiterId = randomUUID();
+  const identity = createIdentityStub(recruiterId, randomUUID());
+  let app: Server | undefined;
+  try {
+    const collection = await setupJobs(db);
+    const createdAt = new Date('2026-01-01T00:00:00Z');
+    const base = { recruiterId, createdAt, updatedAt: createdAt, status: 'DRAFT' } as const;
+    const fields = {
+      title: 'Developer',
+      description: 'Build APIs',
+      responsibilities: ['Maintain integrations'],
+      requiredSkills: ['TypeScript'],
+    };
+    const { insertedIds } = await collection.insertMany([
+      { ...base, ...fields },
+      base,
+      { ...base, ...fields, status: 'UNPUBLISHED' },
+      { ...base, ...fields, status: 'CLOSED' },
+      { ...base, ...fields, educationalQualifications: [] },
+      { ...base, ...fields, educationalQualifications: [] },
+    ]);
+    const jobs = new (class extends JobRepository {
+      override async publish(current: Parameters<JobRepository['publish']>[0]) {
+        if (current.id === insertedIds[4].toHexString()) {
+          await this.update(current, { title: '' });
+        }
+        return super.publish(current);
+      }
+    })(collection);
+    const verifyRecruiter = createIdentityClient(await listen(identity));
+    app = createServer(createApp(createContainer({ jobs, verifyRecruiter })));
+    const url = (await listen(app)) + '/jobs';
+    const publish = (id: ObjectId | string, token = 'RECRUITER') =>
+      request.patch(`${url}/${id}/publish`, {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      });
+
+    for (const [token, status] of [
+      ['', 401],
+      ['invalid', 401],
+      ['CANDIDATE', 403],
+      ['inactive', 403],
+      ['other-recruiter', 404],
+    ] as const) {
+      expect((await publish(insertedIds[0], token)).status()).toBe(status);
+    }
+    expect((await publish('bad-id')).status()).toBe(400);
+    expect((await publish(new ObjectId())).status()).toBe(404);
+    const incomplete = await publish(insertedIds[1]);
+    expect(incomplete.status()).toBe(400);
+    expect(await incomplete.json()).toMatchObject({
+      error: {
+        code: 'VALIDATION_ERROR',
+        details: ['title', 'description', 'responsibilities', 'requiredSkills'].map((path) => ({
+          path,
+          message: expect.any(String),
+        })),
+      },
+    });
+    expect(await collection.findOne({ _id: insertedIds[1] })).toMatchObject(base);
+
+    for (const index of [2, 3, 4]) {
+      expect((await publish(insertedIds[index])).status()).toBe(409);
+    }
+    expect(await collection.findOne({ _id: insertedIds[4] })).toMatchObject({
+      status: 'DRAFT',
+      title: '',
+    });
+
+    const application = { jobId: insertedIds[0], history: [{ status: 'SUBMITTED', createdAt }] };
+    const applications = db.collection('applications');
+    const { insertedId } = await applications.insertOne(application);
+    const responses = await Promise.all([publish(insertedIds[0]), publish(insertedIds[0])]);
+    expect(responses.map((response) => response.status()).sort()).toEqual([200, 409]);
+    const { data } = await responses.find((response) => response.ok())!.json();
+    expect(data).toMatchObject({
+      ...fields,
+      id: insertedIds[0].toHexString(),
+      recruiterId,
+      status: 'PUBLISHED',
+      createdAt: createdAt.toISOString(),
+    });
+    expect(Date.parse(data.updatedAt)).toBeGreaterThan(createdAt.getTime());
+    expect(await applications.findOne({ _id: insertedId })).toEqual({
+      ...application,
+      _id: insertedId,
+    });
+    expect((await publish(insertedIds[5])).status()).toBe(200);
+
+    const list = await request.get(`${url}?status=PUBLISHED`, {
+      headers: { authorization: 'Bearer RECRUITER' },
+    });
+    expect(list.status()).toBe(200);
+    expect(await list.json()).toMatchObject({
+      data: {
+        pagination: { total: 2 },
+        jobs: expect.arrayContaining([expect.objectContaining({ id: data.id })]),
+      },
+    });
+  } finally {
+    if (app) await close(app);
+    await close(identity);
+    try {
+      await db.dropDatabase();
+    } finally {
+      await client.close();
+    }
   }
 });

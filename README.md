@@ -86,3 +86,16 @@ Send `GET /jobs?status=DRAFT&search=developer&page=1&limit=10` with an Identity 
 All query parameters are optional. Filter by `DRAFT`, `PUBLISHED`, `UNPUBLISHED`, or `CLOSED`. Search matches a literal title substring, ignoring case and surrounding whitespace. A blank search applies no title filter. Pages start at 1 and the default page size is 10, with a maximum of 100. Invalid or unknown parameters return 400.
 
 The standard success response contains `data.jobs` and `data.pagination`. Jobs are ordered by creation date, newest first, with descending ID breaking ties. Each summary contains `id`, `status`, `createdAt`, `updatedAt`, and `title` when set. Pagination contains `page`, `limit`, `total`, and `totalPages`. A page beyond the last match returns an empty array with the same filtered totals. With no matches, both totals are zero.
+
+## Publish a draft
+
+Send `PATCH /jobs/:jobId/publish` with an Identity recruiter access token and no request body. Only the active recruiter who owns the draft can publish it.
+
+A draft needs a nonblank title and description, at least one nonblank responsibility, and at least one required skill. Preferred skills, experience bounds, and educational qualifications are optional. Supplied skills must be nonblank and unique across both groups. Supplied experience bounds must be nonnegative and ordered, and qualifications cannot contain blank entries.
+
+The API returns `200` with the updated job in `data`. Its status is now `PUBLISHED`, which marks the job as eligible for candidate discovery and applications in the corresponding flows.
+
+- `400` for an invalid job ID or stored content. Field errors appear in `error.details`, for example `[{ "path": "title", "message": "Supply a nonblank value" }]`.
+- `401` for missing or invalid credentials, or `403` if the account cannot act as an active recruiter.
+- `404` if the job is missing or belongs to another recruiter.
+- `409` if the job is outside the draft state or changed during publication.

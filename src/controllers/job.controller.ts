@@ -31,4 +31,9 @@ export class JobController {
     const job = await this.service.update(recruiterId, id, fields);
     sendSuccess(res, HTTP_STATUS.OK, 'Job updated successfully', job);
   }
+
+  async publish(recruiterId: string, id: string, res: Response): Promise<void> {
+    const job = await this.service.publish(recruiterId, id);
+    sendSuccess(res, HTTP_STATUS.OK, 'Job published successfully', job);
+  }
 }
