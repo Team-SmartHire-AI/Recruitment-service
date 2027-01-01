@@ -3,7 +3,10 @@ import { API_ROUTES } from '../constants/index';
 import type { AppContainer } from '../container';
 import { createHealthRouter } from './health.routes';
 
-export function createApiRouter({ healthController, dashboardController }: AppContainer): Router {
+export function createApiRouter({
+  healthController,
+  dashboardController,
+}: Pick<AppContainer, 'healthController' | 'dashboardController'>): Router {
   const router = Router();
 
   router.use(API_ROUTES.HEALTH, createHealthRouter(healthController));

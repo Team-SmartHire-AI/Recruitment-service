@@ -7,8 +7,9 @@ import {
 } from '../constants/index';
 import type { IHealthService } from '../services/interfaces/health.service.interface';
 import { sendSuccess } from '../utils/api-response';
+import type { IHealthController } from './interfaces/health.controller.interface';
 
-export class HealthController {
+export class HealthController implements IHealthController {
   constructor(private readonly healthService: IHealthService) {}
 
   public readonly getHealth = (_req: Request, res: Response): void => {

@@ -6,6 +6,7 @@ import type { DashboardRepository } from './repositories/interfaces/dashboard.re
 import { MongoDashboardRepository } from './repositories/implementations/mongo-dashboard.repository';
 import { env } from './config/env';
 import { HealthController } from './controllers/health.controller';
+import type { IHealthController } from './controllers/interfaces/health.controller.interface';
 import { HealthService } from './services/health.service';
 import type { IHealthService } from './services/interfaces/health.service.interface';
 
@@ -13,7 +14,7 @@ export interface AppContainer {
   close: () => Promise<void>;
   dashboardController: CandidateDashboardController;
   healthService: IHealthService;
-  healthController: HealthController;
+  healthController: IHealthController;
 }
 
 export interface ContainerOverrides {
