@@ -18,12 +18,26 @@ const originItemSchema = z.string().refine(
   { message: 'Each CORS origin must be "*" or a valid http/https URL' },
 );
 
+const httpUrlSchema = z.string().refine(
+  (value) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  },
+  { message: 'Must be a valid http/https URL' },
+);
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3002),
   SERVICE_NAME: z.string().trim().min(1).default('recruitment-service'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   CORS_ORIGIN: z.string().trim().min(1).default('http://localhost:5173'),
+  IDENTITY_SERVICE_BASE_URL: httpUrlSchema.default('http://localhost:3001'),
+  IDENTITY_SERVICE_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(5_000),
 });
 
 function parseCorsOrigins(rawCorsOrigin: string): string[] {
@@ -56,6 +70,8 @@ export interface EnvConfig {
   serviceName: string;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   corsOrigins: string[];
+  identityServiceBaseUrl: string;
+  identityServiceTimeoutMs: number;
   isDevelopment: boolean;
   isTest: boolean;
   isProduction: boolean;
@@ -79,6 +95,8 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): EnvConfig {
     serviceName: parsed.data.SERVICE_NAME,
     logLevel: parsed.data.LOG_LEVEL,
     corsOrigins,
+    identityServiceBaseUrl: parsed.data.IDENTITY_SERVICE_BASE_URL.replace(/\/+$/, ''),
+    identityServiceTimeoutMs: parsed.data.IDENTITY_SERVICE_TIMEOUT_MS,
     isDevelopment: parsed.data.NODE_ENV === 'development',
     isTest: parsed.data.NODE_ENV === 'test',
     isProduction: parsed.data.NODE_ENV === 'production',

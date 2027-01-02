@@ -30,11 +30,39 @@ export class AppError extends Error {
     return new AppError(message, HTTP_STATUS.BAD_REQUEST, code, details);
   }
 
+  public static unauthorized(
+    message: string = RESPONSE_MESSAGES.AUTHENTICATION_REQUIRED,
+    code: string = ERROR_CODES.UNAUTHORIZED,
+  ): AppError {
+    return new AppError(message, HTTP_STATUS.UNAUTHORIZED, code);
+  }
+
+  public static forbidden(
+    message: string = RESPONSE_MESSAGES.ORGANIZATION_PERMISSION_DENIED,
+    code: string = ERROR_CODES.FORBIDDEN,
+  ): AppError {
+    return new AppError(message, HTTP_STATUS.FORBIDDEN, code);
+  }
+
   public static notFound(
     message: string = RESPONSE_MESSAGES.NOT_FOUND,
     code: string = ERROR_CODES.NOT_FOUND,
   ): AppError {
     return new AppError(message, HTTP_STATUS.NOT_FOUND, code);
+  }
+
+  public static serviceUnavailable(
+    message: string = RESPONSE_MESSAGES.AUTHORIZATION_SERVICE_UNAVAILABLE,
+    code: string = ERROR_CODES.SERVICE_UNAVAILABLE,
+  ): AppError {
+    return new AppError(message, HTTP_STATUS.SERVICE_UNAVAILABLE, code);
+  }
+
+  public static gatewayTimeout(
+    message: string = RESPONSE_MESSAGES.AUTHORIZATION_SERVICE_TIMEOUT,
+    code: string = ERROR_CODES.GATEWAY_TIMEOUT,
+  ): AppError {
+    return new AppError(message, HTTP_STATUS.GATEWAY_TIMEOUT, code);
   }
 
   public static internal(
