@@ -1,5 +1,7 @@
-export const API_ROUTES = {
-  HEALTH: '/health',
-  FAVICON: '/favicon.ico',
-  API_V1_PREFIX: '/api/v1',
-} as const;
+export enum API_ROUTES {
+  ROOT = '/',
+  HEALTH = '/health',
+  RECRUITMENT = '/me/recruitment',
+  FAVICON = '/favicon.ico',
+  API_V1_PREFIX = '/api/v1',
+}

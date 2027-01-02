@@ -8,7 +8,13 @@ import {
 } from '@playwright/test';
 import type { Express } from 'express';
 import { createApp } from '../../src/app';
-import { API_ROUTES, ERROR_CODES, HTTP_STATUS, RESPONSE_MESSAGES } from '../../src/constants/index';
+import {
+  API_ROUTES,
+  ERROR_CODES,
+  HTTP_STATUS,
+  RESPONSE_MESSAGES,
+  routeNotFound,
+} from '../../src/constants/index';
 import { createContainer } from '../../src/container';
 
 const UNKNOWN_ROUTE_PATH = `${API_ROUTES.API_V1_PREFIX}/unknown-route`;
@@ -54,7 +60,7 @@ test.describe('Centralized Error Handling', () => {
       expect(response.headers()['content-type']).toMatch(/application\/json/);
       expect(body).toEqual({
         success: false,
-        message: RESPONSE_MESSAGES.routeNotFound('GET', UNKNOWN_ROUTE_PATH),
+        message: routeNotFound('GET', UNKNOWN_ROUTE_PATH),
         error: {
           code: ERROR_CODES.NOT_FOUND,
         },

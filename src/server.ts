@@ -1,10 +1,16 @@
+import { DashboardMessage } from './messages/dashboard.messages';
+import { startPublisher } from './messaging/publisher';
+import { createContainer } from './container';
 import { createServer, type Server } from 'node:http';
 import { createApp } from './app';
 import { env } from './config/env';
 import { logger } from './config/logger';
 import { APP_LIMITS, LOG_MESSAGES } from './constants/index';
 
-const app = createApp();
+const container = createContainer();
+const app = createApp(container);
+const stopPublisher =
+  env.outboxUri && env.brokerUrl ? startPublisher(env.outboxUri, env.brokerUrl) : undefined;
 const server: Server = createServer(app);
 
 let isShuttingDown = false;
@@ -36,7 +42,14 @@ function gracefulShutdown(signal: string, exitCode = 0): void {
 
   forceExitTimer.unref();
 
-  server.close((err) => {
+  server.close(async (err) => {
+    try {
+      await stopPublisher?.();
+      await container.close();
+    } catch {
+      logger.error(DashboardMessage.DB_CLOSE_FAILED);
+      shutdownExitCode = 1;
+    }
     clearTimeout(forceExitTimer);
     if (err) {
       logger.error({ err }, LOG_MESSAGES.SERVER_CLOSE_ERROR);
