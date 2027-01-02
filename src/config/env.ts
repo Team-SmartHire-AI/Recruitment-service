@@ -26,10 +26,11 @@ const envSchema = z.object({
   IDENTITY_SERVICE_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:3001'),
   MONGODB_URI: z
     .string()
+    .trim()
+    .min(1, 'MONGODB_URI is required')
     .regex(/^mongodb(?:\+srv)?:\/\/[^/]+\/[^/?]+/, {
       message: 'Must be a MongoDB URI with an explicit database name',
-    })
-    .optional(),
+    }),
   CORS_ORIGIN: z.string().trim().min(1).default('http://localhost:5173'),
 });
 
@@ -64,7 +65,7 @@ export interface EnvConfig {
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   corsOrigins: string[];
   identityServiceUrl: string;
-  mongodbUri?: string;
+  mongodbUri: string;
   isDevelopment: boolean;
   isTest: boolean;
   isProduction: boolean;
