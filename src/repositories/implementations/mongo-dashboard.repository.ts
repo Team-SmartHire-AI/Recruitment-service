@@ -35,7 +35,7 @@ const application = z.object({
   id: uuid,
   candidate_id: uuid,
   job_id: uuid,
-  job_title: text.nullable(),
+
   status: text,
   applied_at: z.date(),
 });
@@ -78,39 +78,42 @@ export class MongoDashboardRepository implements DashboardRepository {
   private async applications(db: Db, candidateId: string) {
     const rows = await db
       .collection('applications')
-      .aggregate(
-        [
-          { $match: { candidate_id: { $in: [candidateId, new UUID(candidateId)] } } },
-          { $sort: { applied_at: -1, id: -1 } },
-          // Resolve titles independently of the three latest visible jobs.
-          {
-            $lookup: {
-              from: 'jobs',
-              localField: 'job_id',
-              foreignField: 'id',
-              pipeline: [{ $project: { _id: 0, title: 1 } }, { $limit: 1 }],
-              as: 'job',
-            },
-          },
-          {
-            $project: {
-              _id: 0,
-              id: 1,
-              candidate_id: 1,
-              job_id: 1,
-              status: 1,
-              applied_at: 1,
-              job_title: { $ifNull: [{ $first: '$job.title' }, null] },
-            },
-          },
-        ],
-        { maxTimeMS: 1200 },
+      .find(
+        { candidate_id: { $in: [candidateId, new UUID(candidateId)] } },
+        {
+          maxTimeMS: 1200,
+          projection: { _id: 0, id: 1, candidate_id: 1, job_id: 1, status: 1, applied_at: 1 },
+        },
+      )
+      .sort({ applied_at: -1, id: -1 })
+      .toArray();
+    const items = application
+      .array()
+      .refine((entries) => entries.every((item) => item.candidate_id === candidateId))
+      .parse(rows);
+    if (!items.length) return [];
+
+    // MongoDB 7 cannot convert BSON UUIDs to strings in a lookup. Batch both
+    // representations in one indexed query, independently of the latest jobs.
+    const ids = [...new Set(items.map((item) => item.job_id.toLowerCase()))];
+    const keys = ids.flatMap((id) => [id, id.toUpperCase(), new UUID(id)]);
+    const jobs = await db
+      .collection('jobs')
+      .find(
+        { id: { $in: keys } },
+        {
+          projection: { _id: 0, id: 1, title: 1 },
+          maxTimeMS: 1200,
+        },
       )
       .toArray();
-    return application
-      .array()
-      .refine((items) => items.every((item) => item.candidate_id === candidateId))
-      .parse(rows);
+    const titles = new Map(
+      jobs.map((row) => [uuid.parse(row.id).toLowerCase(), text.parse(row.title)]),
+    );
+    return items.map((item) => ({
+      ...item,
+      job_title: titles.get(item.job_id.toLowerCase()) ?? null,
+    }));
   }
 
   async read(candidateId: string) {
