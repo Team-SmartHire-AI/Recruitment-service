@@ -11,13 +11,16 @@ import { DashboardIdentity } from '../../src/services/candidate-identity.service
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 const identity = new DashboardIdentity(
   publicKey.export({ format: 'der', type: 'spki' }).toString('base64'),
+  30,
+  3,
 );
 async function bearer(
   id: string,
   role = 'CANDIDATE',
   status = 'ACTIVE',
   audience = 'recruitment-service',
-  ttl = '5s',
+  ttl = '30s',
+  age = 0,
 ) {
   return (
     'Bearer ' +
@@ -26,7 +29,7 @@ async function bearer(
       .setAudience(audience)
       .setSubject(id)
       .setJti(randomUUID())
-      .setIssuedAt()
+      .setIssuedAt(Math.floor(Date.now() / 1000) - age)
       .setExpirationTime(ttl)
       .setProtectedHeader({ alg: 'EdDSA', typ: 'dashboard+jwt' })
       .sign(privateKey))
@@ -78,4 +81,11 @@ test('only the active Identity account can scope dashboard reads', async ({ requ
   } finally {
     server.close();
   }
+});
+
+test('accepts delayed tokens and small clock skew but rejects excessive age or skew', async () => {
+  const subject = randomUUID();
+  const token = (age: number) => bearer(subject, undefined, undefined, undefined, '60s', age);
+  for (const age of [10, -2]) expect(await identity.verify(await token(age))).toBe(subject);
+  for (const age of [40, -15]) await expect(identity.verify(await token(age))).rejects.toThrow();
 });

@@ -12,7 +12,11 @@ export interface CandidateIdentity {
 
 export class DashboardIdentity implements CandidateIdentity {
   private readonly key;
-  constructor(encoded?: string) {
+  constructor(
+    encoded: string | undefined,
+    private readonly maxAge: number,
+    private readonly tolerance: number,
+  ) {
     if (encoded)
       this.key = createPublicKey({
         key: Buffer.from(encoded, 'base64'),
@@ -40,7 +44,8 @@ export class DashboardIdentity implements CandidateIdentity {
       typ: 'dashboard+jwt',
       issuer: 'smarthire-dashboard-service',
       audience: 'recruitment-service',
-      maxTokenAge: 5,
+      maxTokenAge: this.maxAge,
+      clockTolerance: this.tolerance,
       requiredClaims: ['exp', 'sub', 'iat', 'jti'],
     }).catch(() => {
       throw unauthorized;

@@ -35,7 +35,12 @@ export function createContainer(overrides: ContainerOverrides = {}): AppContaine
     },
     dashboardController: new CandidateDashboardController(
       new CandidateDashboardService(
-        overrides.identity ?? new DashboardIdentity(env.dashboardPublicKey),
+        overrides.identity ??
+          new DashboardIdentity(
+            env.dashboardPublicKey,
+            env.dashboardTokenTtlSeconds,
+            env.dashboardClockToleranceSeconds,
+          ),
         overrides.dashboard ?? new MongoDashboardRepository(client?.db(), env.visibleJobStatus),
       ),
     ),

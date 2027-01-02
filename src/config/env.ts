@@ -30,6 +30,8 @@ const envSchema = z.object({
     .string()
     .regex(/^mongodb(\+srv)?:\/\/[^/]+\/[^/?]+/)
     .optional(),
+  DASHBOARD_TOKEN_TTL_SECONDS: z.coerce.number().int().min(1).max(60).default(30),
+  DASHBOARD_CLOCK_TOLERANCE_SECONDS: z.coerce.number().int().min(0).max(5).default(3),
   DASHBOARD_PUBLIC_KEY: z.string().trim().min(1).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3002),
@@ -63,6 +65,8 @@ export interface EnvConfig {
   outboxUri: string | undefined;
   brokerUrl: string | undefined;
   mongodbUri: string | undefined;
+  dashboardTokenTtlSeconds: number;
+  dashboardClockToleranceSeconds: number;
   dashboardPublicKey: string | undefined;
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
@@ -91,6 +95,8 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): EnvConfig {
     outboxUri: parsed.data.DASHBOARD_OUTBOX_URL,
     brokerUrl: parsed.data.RABBITMQ_URL,
     mongodbUri: parsed.data.MONGODB_URI,
+    dashboardTokenTtlSeconds: parsed.data.DASHBOARD_TOKEN_TTL_SECONDS,
+    dashboardClockToleranceSeconds: parsed.data.DASHBOARD_CLOCK_TOLERANCE_SECONDS,
     dashboardPublicKey: parsed.data.DASHBOARD_PUBLIC_KEY,
     nodeEnv: parsed.data.NODE_ENV,
     port: parsed.data.PORT,
