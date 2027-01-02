@@ -29,3 +29,60 @@ npm run build
 ```
 
 Run the compiled server with `npm start`.
+
+## Job storage
+
+Set `MONGODB_URI` in `.env` to a MongoDB URI including the recruitment database name.
+Run `npm run db:setup` before writing jobs. Repeating setup reapplies the jobs validator
+and ensures indexes for recruiter listings and status filters ordered by creation time,
+plus an index for application lookups.
+It does not rewrite existing documents. The health endpoint runs without MongoDB.
+
+Use `createJobDraft(recruiterId, fields)` in `src/db/jobs.ts` to set the Identity UUID,
+DRAFT status and timestamps. MongoDB requires these values on insert. Draft content is
+optional. Responsibilities, skills and qualifications default to empty string arrays.
+Experience is measured in years and may include decimals.
+Use `jobUpdate(fields)` for partial content edits with a server-generated update time.
+Applications reference the job ObjectId through `applications.jobId` and remain separate
+from the editable job document.
+
+To include the MongoDB integration test, set `TEST_MONGODB_URI` to a local test server
+and run `npm test`. The test creates and drops its own randomly named database.
+
+## Create a job draft
+
+Set `MONGODB_URI` to the recruitment database and run `npm run db:setup` before starting the API. Set `IDENTITY_SERVICE_URL` to the origin of the Identity service that provides `GET /api/v1/auth/me`. The local default is `http://localhost:3001`.
+
+Send `POST /jobs` with an Identity access token in the `Authorization: Bearer <access-token>` header. Only active recruiters can create drafts. Identity supplies the owner ID.
+
+Every draft field is optional. The accepted fields are `title`, `description`, `responsibilities`, `requiredSkills`, `preferredSkills`, `minExperience`, `maxExperience`, and `educationalQualifications`. For example, send `{"title":"Backend Developer"}` or `{}`. If both experience bounds are present, the minimum must be less than or equal to the maximum. Both bounds must be nonnegative.
+
+A successful request returns `201` with the saved draft in `data`, including its ID, recruiter ID, `DRAFT` status, and timestamps. Rejected requests return `400` for invalid input, `401` for invalid credentials, `403` for an account without recruiter access, or `503` when Identity verification is unavailable.
+
+## Update a job posting
+
+Send `PATCH /jobs/:jobId` with an Identity recruiter access token and at least one of the draft fields listed above. Only the owner can edit a posting. Omitted fields keep their values. A supplied list replaces the existing list, and an empty list clears it.
+
+The API validates the resulting experience range, even when only one bound is supplied. A published posting must retain a nonblank title and description, at least one nonblank responsibility, and at least one nonblank required skill. Draft and unpublished postings can be incomplete.
+
+Educational qualifications are optional. Supply an array of strings or use an empty array to clear the list. The API trims each supplied entry and rejects blank entries. Invalid job fields return `400 VALIDATION_ERROR` with a path and message for each issue in `error.details`. Array entries use paths such as `educationalQualifications.0`.
+
+On create and when editing skills, the API trims skill names, collapses repeated whitespace, and preserves capitalization and list order. Blank names and case-insensitive duplicates within or across the two groups return `400`. To add, rename, or remove a skill, send the full desired array for that group. Send both arrays in one request to move a skill between groups, for example `{"requiredSkills":["TypeScript"],"preferredSkills":["Node.js","Docker"]}`.
+
+A successful request returns `200` with the updated posting in `data`. Existing applications and their histories stay linked to the same job. Invalid edits return `400`, missing or inaccessible jobs return `404`, and closed jobs or concurrent changes that invalidate the edit snapshot return `409`.
+
+## Get job details
+
+Send `GET /jobs/:jobId` with an Identity recruiter access token. An active recruiter can read their own job at any status. The job ID must be a 24-character hexadecimal MongoDB ObjectId.
+
+A successful request returns `200` with `success`, `message`, and `data`. The `data` object includes `id`, `recruiterId`, `status`, `createdAt`, and `updatedAt`. It returns `responsibilities`, `requiredSkills`, `preferredSkills`, and `educationalQualifications` as separate string arrays. Missing lists default to `[]`. The response includes `title`, `description`, `minExperience`, and `maxExperience` when set.
+
+The API returns `400` for a malformed ID, `401` for missing or invalid credentials, `403` for accounts without active recruiter access, `404` for a missing job or a job owned by another recruiter, and `503` when Identity verification is unavailable.
+
+## List recruiter jobs
+
+Send `GET /jobs?status=DRAFT&search=developer&page=1&limit=10` with an Identity recruiter access token. Results and counts include only jobs owned by the authenticated recruiter.
+
+All query parameters are optional. Filter by `DRAFT`, `PUBLISHED`, `UNPUBLISHED`, or `CLOSED`. Search matches a literal title substring, ignoring case and surrounding whitespace. A blank search applies no title filter. Pages start at 1 and the default page size is 10, with a maximum of 100. Invalid or unknown parameters return 400.
+
+The standard success response contains `data.jobs` and `data.pagination`. Jobs are ordered by creation date, newest first, with descending ID breaking ties. Each summary contains `id`, `status`, `createdAt`, `updatedAt`, and `title` when set. Pagination contains `page`, `limit`, `total`, and `totalPages`. A page beyond the last match returns an empty array with the same filtered totals. With no matches, both totals are zero.

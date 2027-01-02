@@ -1,0 +1,34 @@
+import type { Response } from 'express';
+import { HTTP_STATUS } from '../constants/index';
+import type { IJobService } from '../services/job.service';
+import { sendSuccess } from '../utils/api-response';
+
+export class JobController {
+  constructor(private readonly service: IJobService) {}
+
+  async createDraft(recruiterId: string, fields: unknown, res: Response): Promise<void> {
+    const job = await this.service.createDraft(recruiterId, fields);
+    sendSuccess(res, HTTP_STATUS.CREATED, 'Job draft created successfully', job);
+  }
+
+  async getDetails(recruiterId: string, id: string, res: Response): Promise<void> {
+    const job = await this.service.getOwnedJob(recruiterId, id);
+    sendSuccess(res, HTTP_STATUS.OK, 'Job details retrieved successfully', {
+      ...job,
+      responsibilities: job.responsibilities ?? [],
+      requiredSkills: job.requiredSkills ?? [],
+      preferredSkills: job.preferredSkills ?? [],
+      educationalQualifications: job.educationalQualifications ?? [],
+    });
+  }
+
+  async list(recruiterId: string, query: unknown, res: Response): Promise<void> {
+    const result = await this.service.listOwnedJobs(recruiterId, query);
+    sendSuccess(res, HTTP_STATUS.OK, 'Jobs retrieved successfully', result);
+  }
+
+  async update(recruiterId: string, id: string, fields: unknown, res: Response): Promise<void> {
+    const job = await this.service.update(recruiterId, id, fields);
+    sendSuccess(res, HTTP_STATUS.OK, 'Job updated successfully', job);
+  }
+}

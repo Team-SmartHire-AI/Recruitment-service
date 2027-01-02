@@ -1,12 +1,14 @@
 import { Router } from 'express';
 import { API_ROUTES } from '../constants/index';
-import type { IHealthController } from '../controllers/interfaces/health.controller.interface';
+import type { AppContainer } from '../container';
+import { createJobRouter } from './job.routes';
 import { createHealthRouter } from './health.routes';
 
-export function createApiRouter(healthController: IHealthController): Router {
+export function createApiRouter(container: AppContainer): Router {
   const router = Router();
 
-  router.use(API_ROUTES.HEALTH, createHealthRouter(healthController));
+  router.use(API_ROUTES.HEALTH, createHealthRouter(container.healthController));
+  router.use(API_ROUTES.JOBS, createJobRouter(container.jobController, container.verifyRecruiter));
 
   return router;
 }

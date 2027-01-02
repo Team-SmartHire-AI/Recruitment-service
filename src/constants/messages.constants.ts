@@ -11,6 +11,9 @@ export const RESPONSE_MESSAGES = {
 export const LOG_MESSAGES = {
   SERVER_STARTED: 'HTTP server started',
   SERVER_START_FAILED: 'Failed to start HTTP server',
+  MONGODB_CONNECTED: 'MongoDB connection verified',
+  MONGODB_CONNECT_FAILED: 'Failed to connect to MongoDB',
+  MONGODB_CLOSE_FAILED: 'Failed to close MongoDB client',
   SERVER_SHUTDOWN_SIGNAL: 'Shutdown signal received, closing HTTP server',
   SERVER_SHUTDOWN_FORCED: 'Forced shutdown due to timeout waiting for open connections',
   SERVER_CLOSE_ERROR: 'Error closing HTTP server',

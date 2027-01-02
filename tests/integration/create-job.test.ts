@@ -1,0 +1,571 @@
+import { randomUUID } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { expect, test } from '@playwright/test';
+import { MongoClient, ObjectId } from 'mongodb';
+import { createApp } from '../../src/app';
+import { createIdentityClient } from '../../src/clients/identity.client';
+import { createContainer } from '../../src/container';
+import { JOB_STATUSES, setupJobs } from '../../src/db/jobs';
+import { JobRepository } from '../../src/repositories/job.repository';
+
+async function listen(server: Server): Promise<string> {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+}
+
+async function close(server: Server): Promise<void> {
+  if (!server.listening) return;
+  await new Promise<void>((resolve, reject) =>
+    server.close((err) => (err ? reject(err) : resolve())),
+  );
+}
+
+function createIdentityStub(recruiterId: string, otherRecruiterId: string): Server {
+  return createServer((req, res) => {
+    if (req.method !== 'GET' || req.url !== '/api/v1/auth/me') {
+      res.writeHead(404).end();
+      return;
+    }
+    const token = req.headers.authorization;
+    if (token === 'Bearer invalid') {
+      res.writeHead(401).end();
+      return;
+    }
+    if (token === 'Bearer suspended') {
+      res.writeHead(403).end();
+      return;
+    }
+    if (token === 'Bearer unavailable') {
+      res.writeHead(500).end();
+      return;
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(
+      JSON.stringify({
+        success: true,
+        data: {
+          id: token === 'Bearer other-recruiter' ? otherRecruiterId : recruiterId,
+          role: ['Bearer other-recruiter', 'Bearer inactive'].includes(token ?? '')
+            ? 'RECRUITER'
+            : token?.split(' ')[1],
+          status: token === 'Bearer inactive' ? 'UNVERIFIED' : 'ACTIVE',
+        },
+      }),
+    );
+  });
+}
+
+test('creates and edits jobs through the API for authorized, valid requests', async ({
+  request,
+}) => {
+  const uri = process.env.TEST_MONGODB_URI;
+  test.skip(!uri, 'Set TEST_MONGODB_URI to run MongoDB integration tests');
+  const client = new MongoClient(uri!);
+  const db = client.db('jobs_test_' + randomUUID());
+  const recruiterId = randomUUID();
+  const otherRecruiterId = randomUUID();
+  const identity = createIdentityStub(recruiterId, otherRecruiterId);
+  let app: Server | undefined;
+  try {
+    const collection = await setupJobs(db);
+    let changeBeforeUpdating: object | undefined;
+    const jobs = new (class extends JobRepository {
+      override async update(...args: Parameters<JobRepository['update']>) {
+        if (changeBeforeUpdating) {
+          await collection.updateOne(
+            { _id: new ObjectId(args[0].id) },
+            { $set: changeBeforeUpdating },
+          );
+        }
+        return super.update(...args);
+      }
+    })(collection);
+    const identityUrl = await listen(identity);
+    const container = createContainer({ jobs, verifyRecruiter: createIdentityClient(identityUrl) });
+    const controller = container.jobController;
+    const createDraft = controller.createDraft.bind(controller);
+    const update = controller.update.bind(controller);
+    let controllerCalls = 0;
+    controller.createDraft = (...args) => {
+      controllerCalls++;
+      return createDraft(...args);
+    };
+    controller.update = (...args) => {
+      controllerCalls++;
+      return update(...args);
+    };
+    app = createServer(createApp(container));
+    const url = (await listen(app)) + '/jobs';
+
+    for (const data of [
+      {},
+      { title: 'Developer' },
+      {
+        title: 'Developer',
+        description: 'Build APIs',
+        responsibilities: ['Write tests'],
+        requiredSkills: ['TypeScript'],
+        preferredSkills: ['MongoDB'],
+        minExperience: 1,
+        maxExperience: 3,
+        educationalQualifications: ['BSc'],
+      },
+    ]) {
+      const response = await request.post(url, {
+        data: data.requiredSkills
+          ? { ...data, requiredSkills: [' TypeScript '], preferredSkills: [' MongoDB '] }
+          : data,
+        headers: { authorization: 'Bearer RECRUITER' },
+      });
+      expect(response.status()).toBe(201);
+      const { data: draft } = await response.json();
+      expect(draft).toMatchObject({ ...data, recruiterId, status: 'DRAFT' });
+      expect(draft).not.toHaveProperty('_id');
+      for (const field of [
+        'responsibilities',
+        'requiredSkills',
+        'preferredSkills',
+        'educationalQualifications',
+      ] as const) {
+        expect(draft[field]).toEqual(
+          (data as Partial<Record<typeof field, string[]>>)[field] ?? [],
+        );
+      }
+      const persisted = await collection.findOne({ _id: new ObjectId(draft.id) });
+      expect(persisted).toMatchObject({
+        ...data,
+        recruiterId,
+        status: 'DRAFT',
+        createdAt: new Date(draft.createdAt),
+        updatedAt: new Date(draft.updatedAt),
+      });
+      const details = await request.get(`${url}/${draft.id}`, {
+        headers: { authorization: 'Bearer RECRUITER' },
+      });
+      expect(details.status()).toBe(200);
+      expect((await details.json()).data).toEqual(draft);
+    }
+    const deniedCredentials = [
+      ['', 401],
+      ['invalid', 401],
+      ['CANDIDATE', 403],
+      ['ADMIN', 403],
+      ['suspended', 403],
+      ['inactive', 403],
+      ['unavailable', 503],
+    ] as const;
+    const beforeDeniedCreates = controllerCalls;
+    for (const [token, status] of deniedCredentials) {
+      const headers = token ? { authorization: 'Bearer ' + token } : undefined;
+      expect((await request.post(url, { data: {}, headers })).status()).toBe(status);
+    }
+    expect(controllerCalls).toBe(beforeDeniedCreates);
+    for (const data of [
+      { recruiterId: randomUUID() },
+      { status: 'PUBLISHED' },
+      { minExperience: 3, maxExperience: 1 },
+      { minExperience: -1 },
+      { title: 123 },
+      { requiredSkills: 'JavaScript' },
+      { requiredSkills: ['TypeScript'], preferredSkills: [' typescript '] },
+    ]) {
+      expect(
+        (
+          await request.post(url, { data, headers: { authorization: 'Bearer RECRUITER' } })
+        ).status(),
+      ).toBe(400);
+    }
+    for (const [data, path] of [
+      [{ educationalQualifications: [' '] }, 'educationalQualifications.0'],
+      [{ minExperience: 3, maxExperience: 1 }, 'maxExperience'],
+      [{ status: 'PUBLISHED' }, 'status'],
+    ] as const) {
+      const invalid = await request.post(url, {
+        data,
+        headers: { authorization: 'Bearer RECRUITER' },
+      });
+      expect(invalid.status()).toBe(400);
+      expect(await invalid.json()).toMatchObject({
+        error: { code: 'VALIDATION_ERROR', details: [{ path, message: expect.any(String) }] },
+      });
+    }
+    const textResponse = await request.post(url, {
+      data: 'unparsed text',
+      headers: { authorization: 'Bearer RECRUITER', 'content-type': 'text/plain' },
+    });
+    expect(textResponse.status()).toBe(400);
+    expect(await collection.countDocuments()).toBe(3);
+
+    const original = (await collection.findOne({ minExperience: 1 }))!;
+    const jobUrl = url + '/' + original._id.toHexString();
+    const applications = db.collection('applications');
+    const { insertedId } = await applications.insertOne({
+      jobId: original._id,
+      candidateId: randomUUID(),
+      history: [{ status: 'SUBMITTED', at: new Date() }],
+    });
+    const application = await applications.findOne({ _id: insertedId });
+    const patch = (data: object, token = 'RECRUITER', target = jobUrl) =>
+      request.patch(target, {
+        data,
+        headers: token ? { authorization: 'Bearer ' + token } : undefined,
+      });
+
+    const response = await patch({ title: 'Senior Developer' });
+    expect(response.status()).toBe(200);
+    const { _id, ...originalFields } = original;
+    const { data: updated } = await response.json();
+    expect(updated).toEqual({
+      ...originalFields,
+      id: _id.toHexString(),
+      title: 'Senior Developer',
+      createdAt: original.createdAt.toISOString(),
+      updatedAt: expect.any(String),
+    });
+    expect(await collection.findOne({ _id })).toEqual({
+      ...original,
+      title: 'Senior Developer',
+      updatedAt: new Date(updated.updatedAt),
+    });
+    expect(await applications.findOne({ _id: insertedId })).toEqual(application);
+
+    const incomplete = (await collection.findOne({ title: { $exists: false } }))!;
+    expect(
+      (
+        await patch({ description: 'Work in progress' }, 'RECRUITER', url + '/' + incomplete._id)
+      ).status(),
+    ).toBe(200);
+
+    const beforeDeniedEdits = await collection.findOne({ _id });
+    const beforeDeniedCalls = controllerCalls;
+    for (const [token, status] of deniedCredentials) {
+      expect((await patch({ title: 'Denied' }, token)).status()).toBe(status);
+    }
+    expect(controllerCalls).toBe(beforeDeniedCalls);
+    const foreign = await patch({ title: 'Denied' }, 'other-recruiter');
+    const missing = await patch({ title: 'Missing' }, 'RECRUITER', url + '/' + new ObjectId());
+    expect(foreign.status()).toBe(404);
+    expect(missing.status()).toBe(404);
+    expect((await foreign.json()).error).toEqual((await missing.json()).error);
+    expect(await collection.findOne({ _id })).toEqual(beforeDeniedEdits);
+    expect((await patch({ title: 'Invalid' }, 'RECRUITER', url + '/malformed')).status()).toBe(400);
+    for (const data of [
+      {},
+      { status: 'PUBLISHED' },
+      { recruiterId: otherRecruiterId },
+      { title: null },
+    ]) {
+      expect((await patch(data)).status()).toBe(400);
+    }
+    const invalidRange = await patch({ minExperience: 4 });
+    expect(invalidRange.status()).toBe(400);
+    expect(await invalidRange.json()).toMatchObject({
+      error: { details: [{ path: 'maxExperience' }] },
+    });
+    const invalidQualification = await patch({ educationalQualifications: [' '] });
+    expect(invalidQualification.status()).toBe(400);
+    expect(await invalidQualification.json()).toMatchObject({
+      error: { details: [{ path: 'educationalQualifications.0' }] },
+    });
+    expect(await collection.findOne({ _id })).toMatchObject({
+      educationalQualifications: ['BSc'],
+    });
+
+    changeBeforeUpdating = { maxExperience: 1 };
+    expect((await patch({ minExperience: 2 })).status()).toBe(409);
+    changeBeforeUpdating = undefined;
+    expect(await collection.findOne({ _id })).toMatchObject({ minExperience: 1, maxExperience: 1 });
+
+    changeBeforeUpdating = { preferredSkills: ['Redis', 'MongoDB'] };
+    expect((await patch({ requiredSkills: ['TypeScript', 'Redis'] })).status()).toBe(409);
+    changeBeforeUpdating = undefined;
+    const beforeDuplicate = await collection.findOne({ _id });
+    const duplicate = await patch({ requiredSkills: [' redis '] });
+    expect(duplicate.status()).toBe(400);
+    expect(await duplicate.json()).toMatchObject({
+      error: { details: [{ message: expect.stringContaining('may only appear once') }] },
+    });
+    expect(await collection.findOne({ _id })).toEqual(beforeDuplicate);
+
+    const skills = {
+      requiredSkills: ['TypeScript', 'Machine Learning'],
+      preferredSkills: ['Docker', 'Redis'],
+    };
+    const skillEdit = await patch({
+      requiredSkills: [' TypeScript ', 'Machine  Learning'],
+      preferredSkills: [' Docker ', 'Redis'],
+    });
+    expect(skillEdit.status()).toBe(200);
+    expect(await skillEdit.json()).toMatchObject({ data: skills });
+    expect(await collection.findOne({ _id })).toMatchObject(skills);
+
+    const move = {
+      requiredSkills: ['TypeScript'],
+      preferredSkills: ['Docker', 'Machine Learning'],
+    };
+    expect(await (await patch(move)).json()).toMatchObject({ data: move });
+
+    await collection.updateOne(
+      { _id },
+      { $set: { status: 'PUBLISHED' }, $unset: { minExperience: '', maxExperience: '' } },
+    );
+    for (const [field, value] of [
+      ['title', ' '],
+      ['description', ''],
+      ['responsibilities', []],
+      ['requiredSkills', [' ']],
+    ] as const) {
+      const invalid = await patch({ [field]: value });
+      expect(invalid.status()).toBe(400);
+      expect(await invalid.json()).toMatchObject({ error: { details: [{ path: field }] } });
+    }
+    const cleared = await patch({ preferredSkills: [], educationalQualifications: [] });
+    expect(cleared.status()).toBe(200);
+    expect(await cleared.json()).toMatchObject({
+      data: { status: 'PUBLISHED', preferredSkills: [], educationalQualifications: [] },
+    });
+    await collection.updateOne({ _id }, { $set: { status: 'UNPUBLISHED' } });
+    expect((await patch({ requiredSkills: [] })).status()).toBe(200);
+    await collection.updateOne({ _id }, { $set: { status: 'CLOSED' } });
+    expect((await patch({ title: 'Closed edit' })).status()).toBe(409);
+    expect(await applications.findOne({ _id: insertedId })).toEqual(application);
+  } finally {
+    if (app) await close(app);
+    await close(identity);
+    try {
+      await db.dropDatabase();
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+test('returns structured job details only to the owning recruiter', async ({ request }) => {
+  const recruiterId = randomUUID();
+  const otherRecruiterId = randomUUID();
+  const now = new Date();
+  const requirements = {
+    title: 'Developer',
+    description: 'Build APIs',
+    responsibilities: ['Write tests'],
+    requiredSkills: ['TypeScript'],
+    preferredSkills: ['MongoDB'],
+    minExperience: 0,
+    maxExperience: 2.5,
+    educationalQualifications: ['BSc'],
+  };
+  const jobs = JOB_STATUSES.map((status) => ({
+    ...(status === 'DRAFT' ? {} : requirements),
+    id: new ObjectId().toHexString(),
+    recruiterId,
+    status,
+    createdAt: now,
+    updatedAt: now,
+  }));
+  const identity = createIdentityStub(recruiterId, otherRecruiterId);
+  let app: Server | undefined;
+  try {
+    let lookups = 0;
+    const identityUrl = await listen(identity);
+    app = createServer(
+      createApp(
+        createContainer({
+          verifyRecruiter: createIdentityClient(identityUrl),
+          jobs: {
+            insert: async () => {
+              throw new Error('Unexpected insert');
+            },
+            listOwned: async () => ({ jobs: [], total: 0 }),
+            findOwned: async (id, owner) => {
+              lookups++;
+              return jobs.find((job) => job.id === id && job.recruiterId === owner) ?? null;
+            },
+            update: async () => {
+              throw new Error('Unexpected update');
+            },
+          },
+        }),
+      ),
+    );
+    const url = `${await listen(app)}/jobs`;
+    const owner = { authorization: 'Bearer RECRUITER' };
+    for (const job of jobs) {
+      const response = await request.get(`${url}/${job.id}`, {
+        headers: { authorization: 'Bearer CANDIDATE' },
+      });
+      expect(response.status()).toBe(403);
+    }
+    const draftId = jobs[0].id;
+    for (const [token, status] of [
+      ['invalid', 401],
+      ['inactive', 403],
+      ['unavailable', 503],
+    ] as const) {
+      const response = await request.get(`${url}/${draftId}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(response.status()).toBe(status);
+    }
+    expect((await request.get(`${url}/${draftId}`)).status()).toBe(401);
+    expect((await request.get(`${url}/invalid-id`, { headers: owner })).status()).toBe(400);
+    expect(lookups).toBe(0);
+
+    for (const job of jobs) {
+      const response = await request.get(`${url}/${job.id}`, { headers: owner });
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toEqual({
+        success: true,
+        message: 'Job details retrieved successfully',
+        data: {
+          responsibilities: [],
+          requiredSkills: [],
+          preferredSkills: [],
+          educationalQualifications: [],
+          ...job,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+      });
+    }
+
+    const missing = await request.get(`${url}/${new ObjectId().toHexString()}`, { headers: owner });
+    const unowned = await request.get(`${url}/${draftId}`, {
+      headers: { authorization: 'Bearer other-recruiter' },
+    });
+    expect(missing.status()).toBe(404);
+    expect(unowned.status()).toBe(404);
+    expect(await unowned.json()).toEqual(await missing.json());
+  } finally {
+    if (app) await close(app);
+    await close(identity);
+  }
+});
+
+test('lists and counts only owned jobs with stable pagination', async ({ request }) => {
+  const uri = process.env.TEST_MONGODB_URI;
+  test.skip(!uri, 'Set TEST_MONGODB_URI to run MongoDB integration tests');
+  const client = new MongoClient(uri!);
+  const db = client.db('jobs_test_' + randomUUID());
+  const recruiterId = randomUUID();
+  const otherRecruiterId = randomUUID();
+  const identity = createIdentityStub(recruiterId, otherRecruiterId);
+  let app: Server | undefined;
+  try {
+    const collection = await setupJobs(db);
+    const createdAt = new Date('2026-01-01T00:00:00Z');
+    const first = new ObjectId();
+    const second = new ObjectId();
+    const published = new ObjectId();
+    const untitled = new ObjectId();
+    const base = { recruiterId, status: 'DRAFT', createdAt, updatedAt: createdAt } as const;
+    await collection.insertMany([
+      { ...base, _id: first, title: 'Backend Developer (API)', description: 'Build APIs' },
+      { ...base, _id: second, title: 'Senior Developer (API)' },
+      { ...base, _id: published, title: 'Developer (API)', status: 'PUBLISHED' },
+      { ...base, _id: untitled, createdAt: new Date('2026-01-02T00:00:00Z') },
+      { ...base, recruiterId: otherRecruiterId, title: 'Developer (API)' },
+      { ...base, recruiterId: otherRecruiterId, title: 'Developer', status: 'PUBLISHED' },
+    ]);
+    const verifyRecruiter = createIdentityClient(await listen(identity));
+    app = createServer(
+      createApp(createContainer({ verifyRecruiter, jobs: new JobRepository(collection) })),
+    );
+    const url = (await listen(app)) + '/jobs';
+    const headers = { Authorization: 'Bearer RECRUITER' };
+    const all = await request.get(url, { headers });
+    expect(all.status()).toBe(200);
+    const { data } = await all.json();
+    expect(data.jobs.map((job: { id: string }) => job.id)).toEqual(
+      [untitled, published, second, first].map((id) => id.toHexString()),
+    );
+    expect(data.jobs[0]).not.toHaveProperty('title');
+    expect(data.pagination).toEqual({ page: 1, limit: 10, total: 4, totalPages: 1 });
+
+    const filtered = url + '?status=DRAFT&search=developer%20%28api%29&limit=1';
+    for (const [page, id, title] of [
+      [1, second, 'Senior Developer (API)'],
+      [2, first, 'Backend Developer (API)'],
+    ] as const) {
+      const response = await request.get(filtered + '&page=' + page, { headers });
+      expect(response.status()).toBe(200);
+      expect((await response.json()).data).toEqual({
+        jobs: [
+          {
+            id: id.toHexString(),
+            title,
+            status: 'DRAFT',
+            createdAt: createdAt.toISOString(),
+            updatedAt: createdAt.toISOString(),
+          },
+        ],
+        pagination: { page, limit: 1, total: 2, totalPages: 2 },
+      });
+    }
+    for (const [query, page, limit, total, totalPages] of [
+      [filtered + '&page=3', 3, 1, 2, 2],
+      [url + '?search=missing', 1, 10, 0, 0],
+    ] as const) {
+      const response = await request.get(query, { headers });
+      expect(response.status()).toBe(200);
+      expect((await response.json()).data).toEqual({
+        jobs: [],
+        pagination: { page, limit, total, totalPages },
+      });
+    }
+    for (const query of [
+      'status=UNKNOWN',
+      'page=0',
+      'limit=101',
+      'page=1&page=2',
+      'recruiterId=' + otherRecruiterId,
+    ]) {
+      expect((await request.get(url + '?' + query, { headers })).status()).toBe(400);
+    }
+    expect((await request.get(url)).status()).toBe(401);
+    for (const [token, status] of [
+      ['invalid', 401],
+      ['CANDIDATE', 403],
+      ['inactive', 403],
+      ['unavailable', 503],
+    ] as const) {
+      const response = await request.get(url, { headers: { Authorization: 'Bearer ' + token } });
+      expect(response.status()).toBe(status);
+    }
+  } finally {
+    if (app) await close(app);
+    await close(identity);
+    await db.dropDatabase();
+    await client.close();
+  }
+});
+
+test('returns 500 when job persistence fails', async ({ request }) => {
+  const app = createServer(
+    createApp(
+      createContainer({
+        verifyRecruiter: async () => randomUUID(),
+        jobs: {
+          insert: async () => {
+            throw new Error('Persistence failed');
+          },
+          findOwned: async () => null,
+          listOwned: async () => {
+            throw new Error('Database unavailable');
+          },
+          update: async () => null,
+        },
+      }),
+    ),
+  );
+  try {
+    const url = await listen(app);
+    expect((await request.post(url + '/jobs', { data: {} })).status()).toBe(500);
+    expect((await request.get(url + '/jobs')).status()).toBe(500);
+  } finally {
+    await close(app);
+  }
+});
